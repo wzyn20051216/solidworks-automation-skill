@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 
 MANIFEST_PATH = Path(__file__).resolve().parents[1] / "capabilities.yaml"
 VALID_LEVELS = {"verified", "pilot", "reference_only", "not_implemented"}
+_YEAR_PATTERN = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
 VALID_ROUTE_SEMANTICS = {
     "automation_equivalent",
     "exact_automation",
@@ -210,9 +212,76 @@ def capability_level(capability_id: str, payload: Mapping[str, Any] | None = Non
     return capability_index(payload).get(capability_id, {}).get("level", "not_implemented")
 
 
-def unattended_allowed(capability_ids: Iterable[str], payload: Mapping[str, Any] | None = None) -> bool:
-    """@brief 判断一组能力是否允许无人值守执行。"""
-    return all(capability_level(capability_id, payload) == "verified" for capability_id in capability_ids)
+def verified_years(values: Iterable[Any] | None) -> set[int]:
+    """@brief 从 "2026"、"SOLIDWORKS 2026 SP1.1" 等版本串中提取四位年份。"""
+    years: set[int] = set()
+    for value in values or []:
+        years.update(int(token) for token in _YEAR_PATTERN.findall(str(value)))
+    return years
+
+
+def solidworks_host_year(payload: Mapping[str, Any] | None = None) -> int | None:
+    """@brief 从显式主机信息中解析 SolidWorks 年份；缺省返回 None。
+
+    支持 ``solidworks_year`` / ``host_year`` / ``solidworks_version`` 以及
+    ``solidworks_revision``（如 ``35.0.0`` → 2027）。
+    """
+    if not isinstance(payload, Mapping):
+        return None
+    for key in ("solidworks_year", "host_year"):
+        value = payload.get(key)
+        if value is None:
+            continue
+        try:
+            return int(str(value).strip())
+        except ValueError:
+            pass
+    version = payload.get("solidworks_version")
+    if version is not None:
+        years = verified_years([version])
+        if years:
+            return sorted(years)[0]
+    revision = payload.get("solidworks_revision")
+    if revision is not None:
+        try:
+            return int(str(revision).split(".")[0]) - 8 + 2000
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def capability_host_verified(
+    capability_id: str,
+    solidworks_year: int | None,
+    payload: Mapping[str, Any] | None = None,
+) -> bool | None:
+    """@brief 判断主机年份是否在该能力（或清单默认）已验证年份内；未知返回 None。"""
+    if solidworks_year is None:
+        return None
+    source = payload or load_capabilities()
+    item = capability_index(source).get(capability_id)
+    if item is None:
+        return None
+    years = verified_years(item.get("verified_versions"))
+    if not years:
+        years = verified_years(source.get("verified_versions", {}).get("solidworks", []))
+    return int(solidworks_year) in years if years else None
+
+
+def unattended_allowed(
+    capability_ids: Iterable[str],
+    payload: Mapping[str, Any] | None = None,
+    *,
+    solidworks_year: int | None = None,
+) -> bool:
+    """@brief 判断一组能力是否允许无人值守执行；主机版本未验证时一律拒绝。"""
+    year = solidworks_year if solidworks_year is not None else solidworks_host_year(payload)
+    for capability_id in capability_ids:
+        if capability_level(capability_id, payload) != "verified":
+            return False
+        if capability_host_verified(capability_id, year, payload) is False:
+            return False
+    return True
 
 
 def capability_snapshot(capability_ids: Iterable[str] | None = None, payload: Mapping[str, Any] | None = None) -> list[dict[str, Any]]:

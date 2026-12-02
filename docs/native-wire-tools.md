@@ -20,6 +20,25 @@
 
 MCP 与原生子进程使用 UTF-8 标准输入传递 JSON，请求上限为 1 MiB；64 条高精度路径和中文路径不会占用 Windows 命令行长度。短请求的 `-InputBase64` 调用保留兼容。
 
+## 宿主版本门禁
+
+原生 wire 工具依赖版本相关的 PIA 与宿主行为。执行前会用当前连接的 `RevisionNumber` 解析年份，并与 `capabilities.yaml` 的 `verified_versions.solidworks`（2024、2026）比对；不在列表内的版本（例如未来或未验证的 2027）直接返回结构化 `blocked`，不会启动 PowerShell 子进程：
+
+```json
+{
+  "status": "blocked",
+  "error_code": "SW_HOST_VERSION_UNVERIFIED",
+  "capability_id": "native_round_sweeps",
+  "host_version": 2027,
+  "host_revision": "35.0.0",
+  "verified_versions": [2024, 2026],
+  "retryable": false,
+  "manual_review_required": true
+}
+```
+
+版本读取失败时不阻断既有流程。未验证版本只能人工审查后再尝试；不要通过修改 `capabilities.yaml` 绕过门禁。
+
 验证：输入拒绝测试不启动 CAD；真实 SOLIDWORKS 版本和操作证据应单独记录。当前能力为 pilot，发布前需几何与视觉复核。
 ## 实机验证
 

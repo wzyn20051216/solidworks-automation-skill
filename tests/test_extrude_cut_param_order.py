@@ -39,3 +39,15 @@ def test_extrude_cut_assembly_scope_flags(cut_model):
     assert args[19] is True   # UseAutoSelect (NOT Merge)
     assert args[20] is False  # AssemblyFeatureScope
     assert args[21] is False  # AutoSelectComponents
+
+
+def test_extrude_cut_midplane_uses_mid_plane_end_condition(cut_model):
+    """@brief cut+midplane 必须走切除且 T1=swEndCondMidPlane(6)，不能被当成凸台。"""
+    from scripts import sw_part
+    sw_part.extrude_cut_midplane(cut_model, "Sketch1", 0.02)
+    args = cut_model.FeatureManager.cut_calls[0]
+    assert args[0] is True   # Sd
+    assert args[3] == 6      # T1 = swEndCondMidPlane
+    assert args[4] == 0      # T2
+    assert args[5] == pytest.approx(0.02)  # 总深度
+    assert args[6] == 0.0

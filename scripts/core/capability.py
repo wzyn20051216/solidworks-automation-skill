@@ -85,9 +85,20 @@ def requires_review(
     return None
 
 
-def get_capability_status(capability_id: str, payload: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    """@brief 返回能力结构化状态，未知能力用 ``status: unknown`` 表达。"""
+def get_capability_status(
+    capability_id: str,
+    payload: Mapping[str, Any] | None = None,
+    *,
+    solidworks_year: int | None = None,
+) -> dict[str, Any]:
+    """@brief 返回能力结构化状态，未知能力用 ``status: unknown`` 表达。
+
+    提供 ``solidworks_year``（或 payload 中的主机版本字段）时，会显式暴露主机
+    版本是否已验证，且未验证主机的 ``unattended_allowed`` 一律为 False。
+    """
     item = get_capability(capability_id, payload)
+    year = solidworks_year if solidworks_year is not None else _capabilities.solidworks_host_year(payload)
+    host_verified = _capabilities.capability_host_verified(capability_id, year, payload)
     if item is None:
         return {
             "status": "unknown",
@@ -99,6 +110,9 @@ def get_capability_status(capability_id: str, payload: Mapping[str, Any] | None 
             "allowed_modes": [],
             "backends": [],
             "capability": None,
+            "host_version": year,
+            "host_version_verified": host_verified,
+            "host_version_unverified": host_verified is False,
             "reason": "能力不在 capabilities.yaml 真源中",
         }
     level = item.get("level", "not_implemented")
@@ -107,11 +121,16 @@ def get_capability_status(capability_id: str, payload: Mapping[str, Any] | None 
         "capability_id": str(capability_id),
         "level": level,
         "review_required": level != "verified",
-        "unattended_allowed": _capabilities.unattended_allowed([str(capability_id)], payload),
+        "unattended_allowed": _capabilities.unattended_allowed(
+            [str(capability_id)], payload, solidworks_year=year
+        ),
         "verified_versions": list(item.get("verified_versions") or []),
         "allowed_modes": list(item.get("allowed_modes") or []),
         "backends": list(item.get("backends") or []),
         "capability": item,
+        "host_version": year,
+        "host_version_verified": host_verified,
+        "host_version_unverified": host_verified is False,
     }
 
 

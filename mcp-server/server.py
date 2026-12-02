@@ -99,6 +99,7 @@ def _load_automation_modules() -> None:
         "save_document": connect.save_document,
         "extrude_boss": part.extrude_boss,
         "extrude_cut": part.extrude_cut,
+        "extrude_cut_midplane": part.extrude_cut_midplane,
         "extrude_midplane": part.extrude_midplane,
         "revolve_boss": part.revolve_boss,
         "fillet": part.fillet,
@@ -1369,6 +1370,47 @@ def _tool_error(exc: Exception, response_format: ResponseFormat = ResponseFormat
     return _result(payload, response_format)
 
 
+def _verified_host_years(capability_id: str) -> list[int]:
+    """返回能力（或清单默认）声明的已验证 SolidWorks 年份。"""
+    from scripts.capabilities import capability_index, load_capabilities, verified_years
+
+    manifest = load_capabilities()
+    item = capability_index(manifest).get(capability_id, {})
+    years = verified_years(item.get("verified_versions"))
+    if not years:
+        years = verified_years(manifest.get("verified_versions", {}).get("solidworks", []))
+    return sorted(years)
+
+
+def _host_version_blocked(sw, capability_id: str) -> dict[str, Any] | None:
+    """连接版本不在能力已验证年份内时返回 blocked；读取失败不阻断既有流程。"""
+    try:
+        from scripts.sw_connect import get_sw_version
+
+        info = get_sw_version(sw)
+    except Exception:
+        return None
+    year = info.get("year")
+    years = _verified_host_years(capability_id)
+    if year is None or not years or int(year) in years:
+        return None
+    return {
+        "status": "blocked",
+        "error_code": "SW_HOST_VERSION_UNVERIFIED",
+        "capability_id": capability_id,
+        "host_version": int(year),
+        "host_revision": info.get("revision"),
+        "verified_versions": years,
+        "retryable": False,
+        "manual_review_required": True,
+        "message": (
+            f"SolidWorks {int(year)}（RevisionNumber={info.get('revision')}）不在已验证版本 {years} 内；"
+            "该能力在未验证主机上可能失败或改变语义，已阻止执行。"
+            "请在已验证版本上复测，或人工审查后改用交互模式并核对几何回读。"
+        ),
+    }
+
+
 def _run_locked(operation, response_format: ResponseFormat, load_automation: bool = True,
                 timeout_seconds: float = DEFAULT_LOCK_TIMEOUT_SECONDS):
     """
@@ -2317,7 +2359,9 @@ def solidworks_sketch_and_extrude(params: SolidWorksSketchOnPlaneInput) -> str:
                 sketch_polygon(model, mm(params.center_x_mm), mm(params.center_y_mm),
                                mm(params.radius_mm or 10.0), params.sides)
 
-        if params.midplane:
+        if params.midplane and params.cut:
+            feature = extrude_cut_midplane(model, sketch_ref, mm(params.depth_mm))
+        elif params.midplane:
             feature = extrude_midplane(model, sketch_ref, mm(params.depth_mm))
         elif params.cut:
             feature = extrude_cut(model, sketch_ref, mm(params.depth_mm))
@@ -3106,10 +3150,15 @@ def solidworks_export_active(params: SolidWorksExportInput) -> str:
             ExportFormat.STL: lambda: export_to_stl(model, params.output_path, quality=params.stl_quality),
             ExportFormat.IGES: lambda: export_to_iges(model, params.output_path),
             ExportFormat.PARASOLID: lambda: export_to_parasolid(model, params.output_path),
-            ExportFormat.PDF: lambda: export_to_pdf(model, params.output_path),
             ExportFormat.DXF: lambda: export_to_dxf(model, params.output_path),
         }
-        success = bool(exporters[params.export_format]())
+        if params.export_format == ExportFormat.PDF:
+            blocked = _host_version_blocked(_sw, "export_delivery")
+            if blocked:
+                return blocked
+            success = bool(export_to_pdf(model, params.output_path, sw=_sw))
+        else:
+            success = bool(exporters[params.export_format]())
         return {
             "status": "ok" if success else "failed",
             "success": success,
@@ -3457,6 +3506,9 @@ def solidworks_create_hole_feature(params: SolidWorksHoleFeatureInput) -> str:
 
     def op():
         _sw, model = _active_part_required()
+        blocked = _host_version_blocked(_sw, "holes_and_finishing")
+        if blocked:
+            return blocked
         center = (mm(params.center_x_mm), mm(params.center_y_mm))
         common = {
             "plane_name": params.plane_name,
