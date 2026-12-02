@@ -1096,6 +1096,7 @@ class SolidWorksHoleFeatureInput(BaseInput):
     slot_end_x_mm: Optional[float] = Field(default=None, description="Slot end X on the sketch plane, mm.")
     slot_end_y_mm: Optional[float] = Field(default=None, description="Slot end Y on the sketch plane, mm.")
     plane_name: str = Field(default="Front Plane", min_length=1, max_length=120, description="Standard sketch plane.")
+    reverse_direction: bool = Field(default=False, description="Reverse the one-sided cut direction so the hole extends to the opposite side of the sketch plane; omit to keep the existing direction.")
     feature_name: str = Field(default="MCP_孔槽", min_length=1, max_length=120, description="Feature tree name.")
     response_format: ResponseFormat = Field(default=ResponseFormat.JSON, description="Return format.")
 
@@ -1356,8 +1357,9 @@ def _tool_error(exc: Exception, response_format: ResponseFormat = ResponseFormat
             payload["diagnostics"] = exc.diagnostics
             payload["suggestion"] = (
                 "Retain the failed sketch and inspect its selection, plane, cut direction and body intersection. "
-                "Record the SolidWorks revision and a copy of the reproduction part; do not automatically retry "
-                "or reverse the cut direction."
+                "If the material lies on the opposite side of the sketch plane, retry explicitly with "
+                "reverse_direction=true after confirming the geometry. Record the SolidWorks revision and a copy "
+                "of the reproduction part; do not automatically retry."
             )
         if hasattr(exc, "warnings") and hasattr(exc, "error_code"):
             payload["file_load_errors"] = exc.error_code
@@ -3447,12 +3449,20 @@ def solidworks_inspect_drawing(params: SolidWorksInspectDrawingInput) -> str:
     },
 )
 def solidworks_create_hole_feature(params: SolidWorksHoleFeatureInput) -> str:
-    """Create a constrained blind/through/compound hole or semicircular slot on the active part."""
+    """Create a constrained blind/through/compound hole or semicircular slot on the active part.
+
+    Set reverse_direction=true when the material lies on the opposite side of the sketch plane
+    so the one-sided cut extends into the body; omitting it keeps the existing direction.
+    """
 
     def op():
         _sw, model = _active_part_required()
         center = (mm(params.center_x_mm), mm(params.center_y_mm))
-        common = {"plane_name": params.plane_name, "name": params.feature_name}
+        common = {
+            "plane_name": params.plane_name,
+            "name": params.feature_name,
+            "reverse_direction": params.reverse_direction,
+        }
         if params.feature_kind == HoleFeatureKind.BLIND:
             if params.depth_mm is None:
                 raise ValueError("depth_mm is required for a blind hole")

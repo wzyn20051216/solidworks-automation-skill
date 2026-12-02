@@ -416,6 +416,8 @@ claude mcp add --scope user solidworks -- python C:\path\to\solidworks-automatio
 }
 ```
 
+当材料位于草图基准面的另一侧、默认方向切向空侧时，传入 `"reverse_direction": true` 显式反向单侧切除；省略该参数保持旧行为。
+
 验证 Motion Study：
 
 ```json

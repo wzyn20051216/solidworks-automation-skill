@@ -27,11 +27,11 @@ class HoleFeatureCreationError(RuntimeError):
                          f"diagnostics={json.dumps(diagnostics, ensure_ascii=False)}")
 
 
-def _failed_cut_diagnostics(model, sketch_ref, plane_name, depth):
+def _failed_cut_diagnostics(model, sketch_ref, plane_name, depth, direction=True):
     """尽力回读失败后的状态；字段读取失败不能覆盖原始创建失败。"""
     result = {"operation": "FeatureCut4", "state": "after_failed_cut",
               "plane_name": str(plane_name), "sketch_name": str(sketch_ref),
-              "depth_m": depth, "direction_reversed": True, "both_directions": False}
+              "depth_m": depth, "direction_reversed": bool(direction), "both_directions": False}
     reads = {
         "selection_count": lambda: int(get_com_member(model.SelectionManager, "GetSelectedObjectCount2", -1)),
         "editing_sketch": lambda: get_com_member(model.SketchManager, "ActiveSketch") is not None,
@@ -62,6 +62,7 @@ class HoleFeatureEvidence:
     counterbore_depth_m: float | None = None
     countersink_diameter_m: float | None = None
     countersink_angle_deg: float | None = None
+    reverse_direction: bool = False
 
     def to_dict(self) -> dict:
         """@brief 返回可序列化证据，并附加毫米值。"""
@@ -105,16 +106,18 @@ def _feature_name(feature, fallback: str) -> str:
         return fallback
 
 
-def _circle_cut(model, plane_name: str, center: tuple[float, float], diameter: float, depth: float, feature_name: str):
-    """@brief 创建单个圆形草图并执行定深或贯穿切除。"""
+def _circle_cut(model, plane_name: str, center: tuple[float, float], diameter: float, depth: float,
+                feature_name: str, reverse_direction: bool = False):
+    """@brief 创建单个圆形草图并执行定深或贯穿切除；reverse_direction 显式反向单侧切除。"""
+    direction = not reverse_direction
     with sketch(model, plane_name) as sketch_name:
         segment = sketch_circle(model, center[0], center[1], diameter / 2.0)
         if segment is None:
             raise RuntimeError(f"创建圆草图失败: {feature_name}")
-    feature = extrude_cut(model, sketch_name, depth)
+    feature = extrude_cut(model, sketch_name, depth, direction=direction)
     if feature is None:
         raise HoleFeatureCreationError(feature_name,
-            _failed_cut_diagnostics(model, sketch_name, plane_name, depth))
+            _failed_cut_diagnostics(model, sketch_name, plane_name, depth, direction))
     return _feature_name(feature, feature_name)
 
 
@@ -168,21 +171,25 @@ def _chamfer_hole_entry(model, plane_name, center, hole_diameter, countersink_di
     return _feature_name(feature, feature_name)
 
 
-def create_blind_hole(model, center, diameter, depth, plane_name="Front Plane", name="盲孔") -> dict:
+def create_blind_hole(model, center, diameter, depth, plane_name="Front Plane", name="盲孔",
+                      reverse_direction=False) -> dict:
     """@brief 创建定深盲孔，并返回创建参数证据。"""
     center = _center(center)
     diameter = _positive("diameter", diameter)
     depth = _positive("depth", depth)
-    feature_name = _circle_cut(model, plane_name, center, diameter, depth, name)
-    return HoleFeatureEvidence("blind", center, diameter, depth, False, plane_name, (feature_name,)).to_dict()
+    feature_name = _circle_cut(model, plane_name, center, diameter, depth, name, reverse_direction)
+    return HoleFeatureEvidence("blind", center, diameter, depth, False, plane_name, (feature_name,),
+                               reverse_direction=bool(reverse_direction)).to_dict()
 
 
-def create_through_hole(model, center, diameter, plane_name="Front Plane", name="通孔") -> dict:
+def create_through_hole(model, center, diameter, plane_name="Front Plane", name="通孔",
+                        reverse_direction=False) -> dict:
     """@brief 创建完全贯穿圆孔，并返回创建参数证据。"""
     center = _center(center)
     diameter = _positive("diameter", diameter)
-    feature_name = _circle_cut(model, plane_name, center, diameter, 0.0, name)
-    return HoleFeatureEvidence("through", center, diameter, None, True, plane_name, (feature_name,)).to_dict()
+    feature_name = _circle_cut(model, plane_name, center, diameter, 0.0, name, reverse_direction)
+    return HoleFeatureEvidence("through", center, diameter, None, True, plane_name, (feature_name,),
+                               reverse_direction=bool(reverse_direction)).to_dict()
 
 
 def create_counterbore_hole(
@@ -193,6 +200,7 @@ def create_counterbore_hole(
     counterbore_depth,
     plane_name="Front Plane",
     name="沉孔",
+    reverse_direction=False,
 ) -> dict:
     """@brief 创建通孔加同轴圆柱沉孔的两级复合孔。"""
     center = _center(center)
@@ -201,12 +209,13 @@ def create_counterbore_hole(
     counterbore_depth = _positive("counterbore_depth", counterbore_depth)
     if counterbore_diameter <= hole_diameter:
         raise ValueError("counterbore_diameter 必须大于 hole_diameter")
-    through_name = _circle_cut(model, plane_name, center, hole_diameter, 0.0, f"{name}_通孔")
-    recess_name = _circle_cut(model, plane_name, center, counterbore_diameter, counterbore_depth, f"{name}_沉孔")
+    through_name = _circle_cut(model, plane_name, center, hole_diameter, 0.0, f"{name}_通孔", reverse_direction)
+    recess_name = _circle_cut(model, plane_name, center, counterbore_diameter, counterbore_depth, f"{name}_沉孔", reverse_direction)
     return HoleFeatureEvidence(
         "counterbore", center, hole_diameter, None, True, plane_name, (through_name, recess_name),
         counterbore_diameter_m=counterbore_diameter,
         counterbore_depth_m=counterbore_depth,
+        reverse_direction=bool(reverse_direction),
     ).to_dict()
 
 
@@ -218,8 +227,9 @@ def create_countersink_hole(
     included_angle_deg=90.0,
     plane_name="Front Plane",
     name="沉头孔",
+    reverse_direction=False,
 ) -> dict:
-    """@brief 创建通孔加锥形沉头；角度为沉头包含角。"""
+    """@brief 创建通孔加锥形沉头；角度为沉头包含角，reverse_direction 只作用于通孔切除。"""
     center = _center(center)
     hole_diameter = _positive("hole_diameter", hole_diameter)
     countersink_diameter = _positive("countersink_diameter", countersink_diameter)
@@ -229,7 +239,7 @@ def create_countersink_hole(
     if not math.isfinite(angle) or not 10.0 <= angle < 170.0:
         raise ValueError("included_angle_deg 必须在 [10, 170) 范围内")
     half_angle = math.radians(angle / 2.0)
-    through_name = _circle_cut(model, plane_name, center, hole_diameter, 0.0, f"{name}_通孔")
+    through_name = _circle_cut(model, plane_name, center, hole_diameter, 0.0, f"{name}_通孔", reverse_direction)
     sink_name = _chamfer_hole_entry(
         model, plane_name, center, hole_diameter, countersink_diameter, half_angle, f"{name}_锥面"
     )
@@ -237,6 +247,7 @@ def create_countersink_hole(
         "countersink", center, hole_diameter, None, True, plane_name, (through_name, sink_name),
         countersink_diameter_m=countersink_diameter,
         countersink_angle_deg=angle,
+        reverse_direction=bool(reverse_direction),
     ).to_dict()
 
 
@@ -248,6 +259,7 @@ def create_semicircular_slot(
     depth=0.0,
     plane_name="Front Plane",
     name="半圆端槽",
+    reverse_direction=False,
 ) -> dict:
     """@brief 创建两端为半圆的直槽；depth=0 表示贯穿。"""
     start = _center(start)
@@ -260,7 +272,9 @@ def create_semicircular_slot(
         segments = sketch_slot(model, start[0], start[1], end[0], end[1], width / 2.0)
         if segments is None:
             raise RuntimeError(f"创建半圆端槽草图失败: {name}")
-    feature_name = _feature_name(extrude_cut(model, sketch_name, depth), name)
+    feature_name = _feature_name(
+        extrude_cut(model, sketch_name, depth, direction=not reverse_direction), name
+    )
     return {
         "feature_kind": "semicircular_slot",
         "start_m": list(start),
@@ -274,6 +288,7 @@ def create_semicircular_slot(
         "through": depth == 0.0,
         "plane_name": plane_name,
         "feature_names": [feature_name],
+        "reverse_direction": bool(reverse_direction),
     }
 
 
