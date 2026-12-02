@@ -56,8 +56,8 @@ def fake_ops(monkeypatch):
         calls["slots"].append((x1, y1, x2, y2, radius))
         return [object()]
 
-    def fake_cut(model, sketch_name, depth):
-        calls["cuts"].append((sketch_name, depth))
+    def fake_cut(model, sketch_name, depth, **kwargs):
+        calls["cuts"].append((sketch_name, depth, kwargs))
         return FakeFeature()
 
     monkeypatch.setattr(holes, "sketch", fake_sketch)
@@ -73,7 +73,7 @@ def test_counterbore_creates_through_and_recess_cuts(fake_ops) -> None:
     evidence = holes.create_counterbore_hole(FakeModel(), (0.02, 0.03), 0.006, 0.012, 0.004)
 
     assert fake_ops["circles"] == [(0.02, 0.03, 0.003), (0.02, 0.03, 0.006)]
-    assert [depth for _sketch, depth in fake_ops["cuts"]] == [0.0, 0.004]
+    assert [depth for _sketch, depth, _kwargs in fake_ops["cuts"]] == [0.0, 0.004]
     assert evidence["feature_kind"] == "counterbore"
     assert evidence["counterbore_diameter_mm"] == 12.0
     assert evidence["counterbore_depth_mm"] == 4.0
@@ -97,6 +97,38 @@ def test_semicircular_slot_uses_half_width_as_slot_radius(fake_ops) -> None:
     assert fake_ops["cuts"][0][1] == 0.0
     assert evidence["through"] is True
     assert evidence["width_mm"] == 10.0
+
+
+def test_through_hole_reverse_direction_flips_cut_direction(fake_ops) -> None:
+    default = holes.create_through_hole(FakeModel(), (0.0, 0.0), 0.006)
+    reversed_hole = holes.create_through_hole(FakeModel(), (0.0, 0.0), 0.006, reverse_direction=True)
+
+    assert default["reverse_direction"] is False
+    assert reversed_hole["reverse_direction"] is True
+    assert [kwargs for _sketch, _depth, kwargs in fake_ops["cuts"]] == [
+        {"direction": True},
+        {"direction": False},
+    ]
+
+
+def test_reverse_direction_applies_to_counterbore_recess_and_slot(fake_ops) -> None:
+    holes.create_counterbore_hole(FakeModel(), (0.0, 0.0), 0.006, 0.012, 0.004, reverse_direction=True)
+    holes.create_semicircular_slot(
+        FakeModel(), (0.0, 0.0), (0.02, 0.0), 0.010, reverse_direction=True
+    )
+
+    assert [kwargs for _sketch, _depth, kwargs in fake_ops["cuts"]] == [
+        {"direction": False},
+        {"direction": False},
+        {"direction": False},
+    ]
+
+
+def test_failed_reversed_cut_reports_actual_com_direction(fake_ops, monkeypatch):
+    monkeypatch.setattr(holes, "extrude_cut", lambda *args, **kwargs: None)
+    with pytest.raises(holes.HoleFeatureCreationError) as error:
+        holes.create_through_hole(FakeModel(), (0.0, 0.0), 0.006, reverse_direction=True)
+    assert error.value.diagnostics["direction_reversed"] is False
 
 
 def test_hole_pattern_preserves_explicit_positions(fake_ops) -> None:
@@ -136,9 +168,10 @@ def test_failed_through_cut_reports_state_without_retrying_or_changing_direction
     monkeypatch.setattr(holes, "extrude_cut", fail)
     with pytest.raises(holes.HoleFeatureCreationError, match="SolidWorks 未创建特征: H_Reopen") as error:
         holes.create_through_hole(FakeModel(), (0.01, 0.02), .006, name="H_Reopen")
-    assert len(calls) == 1 and calls[0][0][2] == 0.0 and not calls[0][1]
+    assert len(calls) == 1 and calls[0][0][2] == 0.0 and calls[0][1] == {"direction": True}
     assert error.value.code == "SW_HOLE_NOT_CREATED"
     assert error.value.diagnostics["state"] == "after_failed_cut"
+    assert error.value.diagnostics["direction_reversed"] is True
     assert error.value.diagnostics["sketch_name"] == "Sketch_Front Plane"
     assert error.value.diagnostics["selection_count"] is None
     assert error.value.diagnostics["solid_body_count"] is None
@@ -150,7 +183,7 @@ def test_failed_cut_can_report_selection_editing_and_body_state(fake_ops, monkey
     model.SelectionManager = SimpleNamespace(GetSelectedObjectCount2=lambda mark: 0)
     model.SketchManager = SimpleNamespace(ActiveSketch=None)
     model.GetBodies2 = lambda kind, hidden: [object()]
-    monkeypatch.setattr(holes, "extrude_cut", lambda *args: None)
+    monkeypatch.setattr(holes, "extrude_cut", lambda *args, **kwargs: None)
     with pytest.raises(holes.HoleFeatureCreationError) as error:
         holes.create_through_hole(model, (0, 0), .006)
     assert error.value.diagnostics["selection_count"] == 0
