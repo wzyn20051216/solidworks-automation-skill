@@ -85,11 +85,43 @@ def invoke_native(sw, target, action, **values):
     return json.loads(proc.stdout.lstrip('\ufeff'))
 
 
+def _unverified_host_payload(sw):
+    """@brief 主机年份不在已验证版本内时返回 blocked；读取失败不阻断既有流程。"""
+    try:
+        from scripts.sw_connect import get_sw_version
+        from scripts.capabilities import load_capabilities, verified_years
+        info = get_sw_version(sw)
+        years = sorted(verified_years(load_capabilities().get("verified_versions", {}).get("solidworks", [])))
+    except Exception:
+        return None
+    year = info.get("year")
+    if year is None or not years or int(year) in years:
+        return None
+    return {
+        "status": "blocked",
+        "error_code": "SW_HOST_VERSION_UNVERIFIED",
+        "capability_id": "native_round_sweeps",
+        "host_version": int(year),
+        "host_revision": info.get("revision"),
+        "verified_versions": years,
+        "retryable": False,
+        "manual_review_required": True,
+        "message": (
+            f"原生 wire 工具依赖版本相关的 PIA/宿主行为，SolidWorks {int(year)}"
+            f"（RevisionNumber={info.get('revision')}）不在已验证版本 {years} 内，已阻止执行。"
+            "请在已验证版本上复测，或人工审查后再尝试。"
+        ),
+    }
+
+
 def register_tools(mcp, connect, run_locked, response_enum):
     """注册固定操作集，沿用宿主进程绑定与操作锁。"""
     def run(params,action,**values):
         def op():
             sw,_=connect(wait_seconds=1)
+            blocked=_unverified_host_payload(sw)
+            if blocked:
+                return blocked
             return invoke_native(sw,params.expected_document_path,action,**values)
         return run_locked(op,response_enum(params.response_format))
 

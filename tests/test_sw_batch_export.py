@@ -34,7 +34,7 @@ def test_batch_export_records_real_outputs_and_preserves_open_document(tmp_path,
     monkeypatch.setattr(sw_export, "open_document", lambda _sw, path, **_kwargs: FakeModel(Path(path).name))
     monkeypatch.setattr(sw_export, "_activate_source_document", lambda *_args: True)
 
-    def fake_export(_model, output_path, _extension, _quality):
+    def fake_export(_model, output_path, _extension, _quality, _sw):
         Path(output_path).write_bytes(b"solidworks-output")
         return True
 

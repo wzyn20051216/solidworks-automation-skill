@@ -813,6 +813,29 @@ def extrude_cut(model, sketch_name, depth, direction=True, flip=False, both_dire
     return feature
 
 
+def extrude_cut_midplane(model, sketch_name, total_depth, direction=True, flip=False):
+    """
+    中面切除（两侧对称切除）
+
+    参数:
+        total_depth: 总深度（米），每侧为 total_depth/2
+        direction: True=反转默认方向
+        flip: True=切除轮廓外侧
+    """
+    _ensure_sketch_selected(model, sketch_name)
+    feature = model.FeatureManager.FeatureCut4(
+        True, bool(flip), bool(direction),  # Sd, Flip, Dir
+        6, 0, total_depth, 0.0,            # T1=swEndCondMidPlane, T2, D1, D2
+        False, False, False, False, 0.0, 0.0,
+        False, False, False, False, False,
+        True, True, False, False,
+        False, 0, 0, False, False
+    )
+    if feature is not None:
+        preview_checkpoint(model)
+    return feature
+
+
 def extrude_midplane(model, sketch_name, total_depth):
     """
     中面拉伸（两侧对称拉伸）

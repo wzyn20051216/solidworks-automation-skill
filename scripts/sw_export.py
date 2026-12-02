@@ -53,7 +53,7 @@ def export_to_parasolid(model, output_path):
     return _export_generic(model, output_path)
 
 
-def export_to_pdf(model, output_path, sheet_names=None):
+def export_to_pdf(model, output_path, sheet_names=None, sw=None):
     """
     导出工程图为 PDF
 
@@ -61,9 +61,12 @@ def export_to_pdf(model, output_path, sheet_names=None):
         model: IModelDoc2（必须是工程图文档）
         output_path: PDF 文件路径
         sheet_names: 图纸名称列表，None=所有图纸
+        sw: 可选的 SldWorks.Application 对象；传入会话对象可避免部分版本
+            动态 IModelDoc2 未暴露 GetSldWorksObject 的兼容性问题。
     """
-    sw = model.GetSldWorksObject()
-    pdf_data = sw.GetExportFileData(1)  # swExportPDFData
+    if sw is None:
+        sw = get_com_member(model, "GetSldWorksObject")
+    pdf_data = get_com_member(sw, "GetExportFileData", 1)  # swExportPDFData
 
     if sheet_names is None:
         sheet_names = get_com_member(model, "GetSheetNames")
@@ -233,7 +236,7 @@ def _activate_source_document(sw, model, source_path):
     return active
 
 
-def _export_for_format(model, output_path, extension, stl_quality):
+def _export_for_format(model, output_path, extension, stl_quality, sw):
     """按已验证封装路由导出格式。"""
     if extension in {".step", ".stp"}:
         return export_to_step(model, output_path)
@@ -244,7 +247,7 @@ def _export_for_format(model, output_path, extension, stl_quality):
     if extension == ".x_t":
         return export_to_parasolid(model, output_path)
     if extension == ".pdf":
-        return export_to_pdf(model, output_path)
+        return export_to_pdf(model, output_path, sw=sw)
     if extension in {".dxf", ".dwg"}:
         return export_to_dxf(model, output_path)
     raise ValueError(f"没有导出器: {extension}")
@@ -312,7 +315,7 @@ def batch_export_formats(
                     continue
                 try:
                     _activate_source_document(sw, model, source_path)
-                    api_success = bool(_export_for_format(model, str(output_path), extension, stl_quality))
+                    api_success = bool(_export_for_format(model, str(output_path), extension, stl_quality, sw))
                     after = _file_signature(output_path)
                     produced = api_success and after is not None and after != before
                     output_result.update({

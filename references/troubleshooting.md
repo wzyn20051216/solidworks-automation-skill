@@ -829,8 +829,13 @@ sw.UserControl = True
 | 2024 | 32 | SldWorks.Application.32 |
 | 2025 | 33 | SldWorks.Application.33 |
 | 2026 | 34 | SldWorks.Application.34 |
+| 2027 | 35 | SldWorks.Application.35（未验证） |
 
 公式: `修订号 = (年份 - 2000) + 8`
+
+## 宿主版本门禁
+
+孔工具、PDF 导出和原生 wire 工具会读取当前 `RevisionNumber` 并与 `capabilities.yaml` 的已验证年份（2024、2026）比对。未验证版本返回 `status: blocked`、`error_code: SW_HOST_VERSION_UNVERIFIED`，不会继续写入或用通用错误掩盖；`get_capability_status` 同时暴露 `host_version`、`host_version_verified` 和 `host_version_unverified`。不要修改清单绕过门禁；拿到新版本证据后再加入 `verified_versions`。记录见[SW2027 回归处理](https://github.com/wzyn20051216/solidworks-automation-skill/blob/main/docs/sw2027-regression.md)。
 
 ## 许可证与加载项边界
 
