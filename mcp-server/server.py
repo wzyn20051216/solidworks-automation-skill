@@ -3708,6 +3708,36 @@ class ArtifactReadInput(BaseInput):
     offset: int = Field(default=0, ge=0)
     max_bytes: int = Field(default=1024 * 1024, ge=1, le=MAX_INLINE)
     as_preview: bool = Field(default=True)
+    full_size: bool = Field(
+        default=False,
+        description="Keep the original preview resolution. Default downscales to a 1024px long edge to limit context tokens.",
+    )
+
+
+PREVIEW_MAX_DIMENSION = 1024
+
+
+def _preview_png_bytes(data: bytes, full_size: bool = False) -> bytes:
+    """@brief 将预览图转成内联 PNG；默认限制长边以控制上下文消耗。"""
+    import io
+
+    from PIL import Image as PillowImage
+
+    with PillowImage.open(io.BytesIO(data)) as source:
+        if source.width * source.height > 20_000_000:
+            raise ValueError("预览像素数超过上限")
+        if not full_size:
+            longest = max(source.width, source.height)
+            if longest > PREVIEW_MAX_DIMENSION:
+                scale = PREVIEW_MAX_DIMENSION / longest
+                resampling = getattr(PillowImage, "Resampling", PillowImage)
+                source = source.resize(
+                    (max(1, round(source.width * scale)), max(1, round(source.height * scale))),
+                    resampling.LANCZOS,
+                )
+        converted = io.BytesIO()
+        source.convert("RGB").save(converted, format="PNG")
+    return converted.getvalue()
 
 
 @mcp.tool(name="cadstudio_read_artifact", title="Read Verified CAD Artifact",
@@ -3720,15 +3750,8 @@ def cadstudio_read_artifact(params: ArtifactReadInput):
             path, data, metadata = _artifact_access().read(params.artifact_id, 0, MAX_INLINE)
             if metadata["next_offset"] is not None:
                 raise ValueError("预览图片超过内联大小上限")
-            import io
-            from PIL import Image as PillowImage
             from mcp.server.fastmcp import Image
-            with PillowImage.open(io.BytesIO(data)) as source:
-                if source.width * source.height > 20_000_000:
-                    raise ValueError("预览像素数超过上限")
-                converted = io.BytesIO()
-                source.convert("RGB").save(converted, format="PNG")
-            encoded = converted.getvalue()
+            encoded = _preview_png_bytes(data, params.full_size)
             if len(encoded) > MAX_INLINE:
                 raise ValueError("转换后的 PNG 超过内联大小上限，请取回原始文件块")
             return Image(data=encoded, format="png")
