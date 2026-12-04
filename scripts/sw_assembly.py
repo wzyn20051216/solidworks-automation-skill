@@ -785,6 +785,50 @@ def find_component_by_name(asm_model, keyword, top_level_only=True, case_sensiti
     raise RuntimeError(f"未找到组件: {keyword}")
 
 
+def resolve_component_reference(asm_model, reference, recursive=True):
+    """
+    @brief 按组件名、文件名或完整路径解析组件，支持子装配体递归。
+    @param asm_model 装配体文档。
+    @param reference 组件名（Name2）、文件名或不区分大小写的完整路径。
+    @param recursive True=进入子装配体继续查找。
+    @return 匹配的 IComponent2。
+    """
+    import os
+
+    reference = str(reference or "").strip()
+    if not reference:
+        raise ValueError("component 不能为空")
+    needle = reference.lower()
+    normalized = os.path.normcase(os.path.abspath(reference)) if os.path.isabs(reference) else None
+    components = list(safe_get_com_member(asm_model, "GetComponents", False) or [])
+    for exact in (True, False):
+        for component in components:
+            name = str(safe_get_com_member(component, "Name2") or "")
+            path = str(safe_get_com_member(component, "GetPathName") or "")
+            basename = os.path.basename(path)
+            candidates = {name.lower(), basename.lower()}
+            if normalized and path:
+                candidates.add(os.path.normcase(os.path.abspath(path)))
+            matched = (normalized in candidates) if normalized else False
+            if not matched:
+                matched = (name.lower() == needle or basename.lower() == needle) if exact else (
+                    needle in name.lower() or needle in basename.lower()
+                )
+            if matched:
+                return component
+        if exact:
+            continue
+        for component in components:
+            if recursive:
+                child = safe_get_com_member(component, "GetModelDoc2")
+                if child is not None and int(safe_get_com_member(child, "GetType") or 0) == 2:
+                    try:
+                        return resolve_component_reference(child, reference, recursive=True)
+                    except RuntimeError:
+                        continue
+    raise RuntimeError(f"未找到组件: {reference}")
+
+
 def suppress_component(asm_model, component_name):
     """压缩（隐藏）组件"""
     _select_by_id(asm_model.Extension, component_name, "COMPONENT")

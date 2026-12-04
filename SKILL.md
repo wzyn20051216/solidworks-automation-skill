@@ -187,6 +187,15 @@ from sw_connect import connect_solidworks, mm, deg, new_document
 15. 遇到钣金、焊件、复杂曲面、模具、Routing、Simulation/FEA、复杂 Motion 或配置族任务，先运行 `sw_capability_probe.py` 并读取 `references/complex-mechanical-routing.md`；Routing 使用 `routing-preflight/check-routing`，FEA 使用 `fea-preflight/prepare-fea/run-fea/run-fea-convergence`，复杂曲面使用 `review-advanced-geometry/create-ocp-loft/create-ocp-surface`。FEA 和高级曲面求解通过仍为 `review_required`。
 16. 需要企业/项目机械知识时读取 `references/enterprise-agent-rag.md`；默认只用本地知识，云 RAG 必须显式启用、声明 `external_network` 并完成人工审批。
 17. 当一个需求同时跨越零件、孔槽/圆角、装配 Mate、Motion、工程图/BOM 和多格式交付中的两个以上工程域时，调用 `apps/desktop/cad_workbench/engineering_orchestrator.py` 生成阶段 DAG。必须按依赖串行执行关键 CAD 写操作，每阶段独立保存产物和验收证据；局部修改只重规划受影响阶段及其后继，禁止把整项工程塞进一条超长 Prompt 后一次性宣称完成。
+18. 工程包含装配体或多零件时，默认按项目式修改：保持一个装配体打开，用 `solidworks_list_dimensions(component=...)` 找到组件尺寸，再用 `solidworks_update_dimension(component=..., save=true)` 就地修改并只保存零件文件；不要关闭装配体、逐个重开零件重建。新建预期会返修的零件时，给 `solidworks_sketch_and_extrude` 传 `fully_define=true` 并保存返回的尺寸名。只有拓扑或外部参考确实损坏时，才用 `solidworks_delete_feature` 删除出错特征，再用 `solidworks_extrude_sketch` 复用保留的草图重建；整件重建是最后手段。
+
+### 项目式修改优先（SW2026 实测）
+
+- 120×80 板（4 孔 + 槽）改厚度：就地改尺寸 0.44s；删一个孔并从保留草图重切 1.6s；整件重建 23.4s，且多 1 个文档、多约 555MB 私有内存。
+- 2 组件、3 配合的小装配体改组件厚度：上下文修改保持 3 个文档不变、内存 +22MB、3/3 配合保留；关闭装配体再单开零件路线约 7s，组件文档仍驻留。
+- 装配体组件不计入 `SW_MAX_DOCUMENTS` 预算；预算只约束顶层项目文档。资源紧张时先调用 `solidworks_health_check(start_solidworks=true)` 查看 `documents` 与 `process_memory_mb`，再关闭不再使用的顶层项目。
+- 孔的定位圆由孔工具创建时通常没有驱动尺寸；改孔径优先“删孔特征 + 复用孔草图重切”，不要为此整件重建。
+
 
 ### 机械图纸默认底线
 
