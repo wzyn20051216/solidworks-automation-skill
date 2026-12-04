@@ -80,6 +80,7 @@ def _load_automation_modules() -> None:
     motion = importlib.import_module("scripts.sw_motion")
     holes = importlib.import_module("scripts.sw_hole_features")
     document_data = importlib.import_module("scripts.sw_document_data")
+    edit = importlib.import_module("scripts.sw_edit")
     delivery = importlib.import_module("scripts.sw_delivery")
     drawing = importlib.import_module("scripts.sw_drawing")
     drawing_review = importlib.import_module("scripts.sw_drawing_review")
@@ -144,6 +145,13 @@ def _load_automation_modules() -> None:
         "activate_configuration": document_data.activate_configuration,
         "create_configuration": document_data.create_configuration,
         "update_dimension_mm": document_data.update_dimension_mm,
+        "list_dimensions": edit.list_dimensions,
+        "list_feature_dimensions": edit.list_feature_dimensions,
+        "delete_feature": edit.delete_feature,
+        "count_top_level_documents": connect.count_top_level_documents,
+        "top_level_documents": connect.top_level_documents,
+        "document_budget": connect.document_budget,
+        "fully_define_sketch": importlib.import_module("scripts.sw_sketch_quality").fully_define_sketch,
         "set_custom_properties": document_data.set_custom_properties,
         "export_assembly_bom_csv": delivery.export_assembly_bom_csv,
         "pack_and_go": delivery.pack_and_go,
@@ -166,6 +174,8 @@ def _load_automation_modules() -> None:
         "add_mate5_checked": assembly.add_mate5_checked,
         "collect_mate_feature_summary": assembly.collect_mate_feature_summary,
         "find_component_by_name": assembly.find_component_by_name,
+        "resolve_component_reference": assembly.resolve_component_reference,
+        "get_component_model": assembly.get_component_model,
         "get_component_feature_entity": assembly.get_component_feature_entity,
         "get_components": assembly.get_components,
         "resolve_component": assembly.resolve_component,
@@ -632,7 +642,30 @@ class SolidWorksSketchOnPlaneInput(BaseInput):
     depth_mm: float = Field(..., gt=0.0, le=5000.0, description="Extrude depth, mm.")
     midplane: bool = Field(default=False, description="Extrude symmetrically about the sketch plane.")
     cut: bool = Field(default=False, description="Create a cut instead of a boss.")
+    direction: bool = Field(default=True, description="Extrude direction flag. Set false when cutting a boss built toward -Z.")
+    flip: bool = Field(default=False, description="Flip the cut direction.")
+    fully_define: bool = Field(
+        default=False,
+        description="Fully define the sketch and return its driving dimension names for later in-place edits.",
+    )
     feature_name: Optional[str] = Field(default=None, max_length=120)
+    response_format: ResponseFormat = Field(default=ResponseFormat.JSON, description="Return format.")
+
+
+class SolidWorksExtrudeSketchInput(BaseInput):
+    """Input for extruding an existing sketch, used by local feature repair."""
+
+    sketch_name: str = Field(..., min_length=1, max_length=240, description="Existing sketch feature name, e.g. 草图2.")
+    depth_mm: float = Field(default=0.0, ge=0.0, le=5000.0, description="Depth in mm; 0 means through-all for a cut.")
+    cut: bool = Field(default=False, description="Create a cut instead of a boss.")
+    midplane: bool = Field(default=False, description="Extrude symmetrically about the sketch plane.")
+    direction: bool = Field(default=True, description="Extrude direction flag passed to the native helper.")
+    flip: bool = Field(default=False, description="Flip the cut direction.")
+    component: str = Field(
+        default="",
+        max_length=512,
+        description="Optional component name or path inside the active assembly.",
+    )
     response_format: ResponseFormat = Field(default=ResponseFormat.JSON, description="Return format.")
 
 
@@ -896,10 +929,40 @@ class SolidWorksDimensionUpdateInput(BaseInput):
 
     dimension_name: str = Field(..., min_length=1, max_length=240, description="Exact dimension name, e.g. D1@Boss-Extrude1.")
     value_mm: float = Field(..., gt=0.0, le=100000.0, description="New dimension value in millimeters.")
+    component: str = Field(
+        default="",
+        max_length=512,
+        description="Optional component name or path inside the active assembly. When set, edit that component in place and save the part file instead of the assembly.",
+    )
     configuration_mode: str = Field(default="current", pattern="^(current|all|specific)$")
     configuration_names: list[str] = Field(default_factory=list, max_length=200)
     rebuild: bool = Field(default=True)
-    save: bool = Field(default=False, description="Save the current document after a verified rebuild.")
+    save: bool = Field(default=False, description="Save the edited document after a verified rebuild (the component part when component is set).")
+    response_format: ResponseFormat = Field(default=ResponseFormat.JSON, description="Return format.")
+
+
+class SolidWorksDimensionListInput(BaseInput):
+    """Input for listing editable dimensions as localized parameter names."""
+
+    component: str = Field(
+        default="",
+        max_length=512,
+        description="Optional component name or path inside the active assembly.",
+    )
+    limit: int = Field(default=200, ge=1, le=2000)
+    response_format: ResponseFormat = Field(default=ResponseFormat.JSON, description="Return format.")
+
+
+class SolidWorksDeleteFeatureInput(BaseInput):
+    """Input for deleting one feature locally instead of rebuilding the model."""
+
+    feature_name: str = Field(..., min_length=1, max_length=240, description="Exact feature name from the feature tree.")
+    component: str = Field(
+        default="",
+        max_length=512,
+        description="Optional component name or path inside the active assembly.",
+    )
+    allow_sketch: bool = Field(default=True, description="Allow deleting a sketch feature (default true).")
     response_format: ResponseFormat = Field(default=ResponseFormat.JSON, description="Return format.")
 
 
@@ -1262,6 +1325,21 @@ def _active_part_required():
     if int(get_com_member(model, "GetType")) != 1:
         raise RuntimeError("Active document must be a part (.SLDPRT).")
     return sw, model
+
+
+def _active_edit_model(component_ref=""):
+    """Return the model to edit: the active document or an in-context assembly component."""
+    sw, model = _active_model_required()
+    reference = str(component_ref or "").strip()
+    if not reference:
+        return sw, model, "active"
+    if int(get_com_member(model, "GetType")) != 2:
+        raise RuntimeError("component 参数只能在活动装配体中使用；请先打开或激活 .SLDASM。")
+    component = resolve_component_reference(model, reference)
+    component_model = get_component_model(component)
+    if component_model is None:
+        raise RuntimeError(f"无法读取组件文档: {reference}")
+    return sw, component_model, "component"
 
 
 def _model_summary(model) -> Dict[str, Any]:
@@ -1910,6 +1988,43 @@ async def solidworks_lookup_api(params: SolidWorksApiLookupInput) -> str:
         return _tool_error(exc, params.response_format)
 
 
+def _process_private_mb(pid):
+    """@brief 读取 SolidWorks 进程私有内存（Windows）；失败时返回 None。"""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class ProcessMemoryCounters(ctypes.Structure):
+            _fields_ = [
+                ("cb", wintypes.DWORD),
+                ("PageFaultCount", wintypes.DWORD),
+                ("PeakWorkingSetSize", ctypes.c_size_t),
+                ("WorkingSetSize", ctypes.c_size_t),
+                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                ("PagefileUsage", ctypes.c_size_t),
+                ("PeakPagefileUsage", ctypes.c_size_t),
+                ("PrivateUsage", ctypes.c_size_t),
+            ]
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        psapi = ctypes.WinDLL("psapi", use_last_error=True)
+        handle = kernel32.OpenProcess(0x1000, False, int(pid))
+        if not handle:
+            return None
+        counters = ProcessMemoryCounters()
+        counters.cb = ctypes.sizeof(ProcessMemoryCounters)
+        try:
+            ok = psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb)
+        finally:
+            kernel32.CloseHandle(handle)
+        return round(counters.PrivateUsage / (1024 * 1024), 1) if ok else None
+    except Exception:
+        return None
+
+
 @mcp.tool(
     name="solidworks_health_check",
     title="Check SolidWorks Automation Health",
@@ -1946,6 +2061,16 @@ def solidworks_health_check(params: SolidWorksHealthCheckInput = SolidWorksHealt
             sw, model = connect_solidworks(wait_seconds=1)
             checks["solidworks_revision"] = get_com_member(sw, "RevisionNumber")
             checks["active_document"] = _model_summary(model) if model else None
+            try:
+                process_id = get_com_member(sw, "GetProcessID")
+                checks["documents"] = {
+                    "open_total": len(get_com_member(sw, "GetDocuments") or ()),
+                    "top_level": count_top_level_documents(sw),
+                    "budget": document_budget(),
+                }
+                checks["process_memory_mb"] = _process_private_mb(process_id)
+            except Exception as error:
+                checks["resource_status_error"] = str(error)
         issues = []
         if checks["missing_com_dependencies"]:
             issues.append("Missing Python COM dependencies.")
@@ -2358,15 +2483,22 @@ def solidworks_sketch_and_extrude(params: SolidWorksSketchOnPlaneInput) -> str:
             elif params.shape == "polygon":
                 sketch_polygon(model, mm(params.center_x_mm), mm(params.center_y_mm),
                                mm(params.radius_mm or 10.0), params.sides)
+            sketch_quality = None
+            if params.fully_define:
+                from scripts.sw_sketch_quality import fully_define_sketch
+                try:
+                    sketch_quality = fully_define_sketch(model)
+                except Exception as error:
+                    sketch_quality = {"status": "error", "error": str(error)}
 
         if params.midplane and params.cut:
             feature = extrude_cut_midplane(model, sketch_ref, mm(params.depth_mm))
         elif params.midplane:
             feature = extrude_midplane(model, sketch_ref, mm(params.depth_mm))
         elif params.cut:
-            feature = extrude_cut(model, sketch_ref, mm(params.depth_mm))
+            feature = extrude_cut(model, sketch_ref, mm(params.depth_mm), direction=params.direction, flip=params.flip)
         else:
-            feature = extrude_boss(model, sketch_ref, mm(params.depth_mm))
+            feature = extrude_boss(model, sketch_ref, mm(params.depth_mm), direction=params.direction)
 
         if feature is None:
             return {
@@ -2389,6 +2521,54 @@ def solidworks_sketch_and_extrude(params: SolidWorksSketchOnPlaneInput) -> str:
             "sketch_name": str(sketch_ref),
             "depth_mm": params.depth_mm,
             "operation": "cut" if params.cut else ("midplane" if params.midplane else "boss"),
+            "fully_defined": bool(sketch_quality and sketch_quality.get("status") == "pass"),
+            "sketch_quality": sketch_quality,
+            "dimensions": list_feature_dimensions(model, str(sketch_ref)),
+            "feature_dimensions": list_feature_dimensions(model, str(get_com_member(feature, "Name"))),
+            "document": _model_summary(model),
+        }
+
+    return _run_locked(op, params.response_format)
+
+
+@mcp.tool(
+    name="solidworks_extrude_sketch",
+    title="Extrude An Existing Sketch",
+    annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
+)
+def solidworks_extrude_sketch(params: SolidWorksExtrudeSketchInput) -> str:
+    """Extrude an existing sketch, so a deleted feature can be recreated without redrawing or rebuilding."""
+
+    def op():
+        _sw, model, scope = _active_edit_model(params.component)
+        depth = mm(params.depth_mm)
+        if params.cut and params.midplane:
+            feature = extrude_cut_midplane(model, params.sketch_name, depth, direction=params.direction, flip=params.flip)
+        elif params.cut:
+            feature = extrude_cut(model, params.sketch_name, depth, direction=params.direction, flip=params.flip)
+        elif params.midplane:
+            feature = extrude_midplane(model, params.sketch_name, depth)
+        else:
+            feature = extrude_boss(model, params.sketch_name, depth, direction=params.direction)
+        if feature is None:
+            return {
+                "status": "error",
+                "sketch_name": params.sketch_name,
+                "feature_created": False,
+                "suggestion": "Check that the sketch is closed and the depth/direction reaches existing material.",
+                "scope": scope,
+                "document": _model_summary(model),
+            }
+        feature_name = str(get_com_member(feature, "Name") or "")
+        return {
+            "status": "ok",
+            "feature_created": True,
+            "feature_name": feature_name,
+            "sketch_name": params.sketch_name,
+            "operation": "cut" if params.cut else ("midplane" if params.midplane else "boss"),
+            "dimensions": list_feature_dimensions(model, feature_name),
+            "scope": scope,
+            "component": params.component or None,
             "document": _model_summary(model),
         }
 
@@ -3247,7 +3427,7 @@ def solidworks_update_dimension(params: SolidWorksDimensionUpdateInput) -> str:
     """Update an exact named dimension, rebuild, optionally save, and return before/after evidence."""
 
     def op():
-        _sw, model = _active_model_required()
+        _sw, model, scope = _active_edit_model(params.component)
         result = update_dimension_mm(
             model,
             params.dimension_name,
@@ -3257,7 +3437,51 @@ def solidworks_update_dimension(params: SolidWorksDimensionUpdateInput) -> str:
             rebuild=params.rebuild,
             save=params.save,
         )
+        result["scope"] = scope
+        result["component"] = params.component or None
         result["document"] = _model_summary(model)
+        return result
+
+    return _run_locked(op, params.response_format)
+
+
+@mcp.tool(
+    name="solidworks_list_dimensions",
+    title="List Editable Dimensions",
+    annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+)
+def solidworks_list_dimensions(params: SolidWorksDimensionListInput) -> str:
+    """List named dimensions so the agent can edit geometry in place instead of rebuilding it."""
+
+    def op():
+        _sw, model, scope = _active_edit_model(params.component)
+        result = list_dimensions(model, limit=params.limit)
+        result["scope"] = scope
+        result["component"] = params.component or None
+        result["document"] = _model_summary(model)
+        return result
+
+    return _run_locked(op, params.response_format)
+
+
+@mcp.tool(
+    name="solidworks_delete_feature",
+    title="Delete One Feature For Local Repair",
+    annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+)
+def solidworks_delete_feature(params: SolidWorksDeleteFeatureInput) -> str:
+    """Delete a single feature and rebuild; use this to repair a wrong feature instead of rebuilding the model."""
+
+    def op():
+        _sw, model, scope = _active_edit_model(params.component)
+        result = delete_feature(model, params.feature_name, allow_sketch=params.allow_sketch)
+        result["scope"] = scope
+        result["component"] = params.component or None
+        result["document"] = _model_summary(model)
+        result["next_step"] = (
+            "Recreate the feature from the retained sketch with solidworks_extrude_sketch, "
+            "or draw a corrected sketch; other features and mates are preserved."
+        )
         return result
 
     return _run_locked(op, params.response_format)
