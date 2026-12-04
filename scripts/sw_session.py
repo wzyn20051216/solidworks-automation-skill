@@ -9,11 +9,11 @@ from pathlib import Path
 import os
 
 try:
-    from .sw_connect import close_owned_solidworks, connect_solidworks, get_com_member, new_document, open_document, save_document
+    from .sw_connect import close_owned_solidworks, connect_solidworks, count_top_level_documents, get_com_member, new_document, open_document, save_document
     from .sw_export import export_to_dxf, export_to_iges, export_to_pdf, export_to_stl, export_to_step
     from .sw_live_preview import close_preview_document, preview_checkpoint, preview_document
 except ImportError:
-    from sw_connect import close_owned_solidworks, connect_solidworks, get_com_member, new_document, open_document, save_document
+    from sw_connect import close_owned_solidworks, connect_solidworks, count_top_level_documents, get_com_member, new_document, open_document, save_document
     from sw_export import export_to_dxf, export_to_iges, export_to_pdf, export_to_stl, export_to_step
     from sw_live_preview import close_preview_document, preview_checkpoint, preview_document
 
@@ -134,8 +134,8 @@ class SolidWorksSession:
         existing = self._documents()
         before = {os.path.normcase(str(get_com_member(doc, "GetPathName") or "")) for doc in existing}
         requested = os.path.normcase(os.path.abspath(os.path.expandvars(str(file_path))))
-        if requested not in before and len(existing) >= self.max_documents:
-            raise RuntimeError("打开文档数已达会话预算")
+        if requested not in before and count_top_level_documents(self.sw) >= self.max_documents:
+            raise RuntimeError("顶层文档数已达会话预算；装配体组件不计入预算")
         self.model = open_document(
             self.sw,
             file_path,

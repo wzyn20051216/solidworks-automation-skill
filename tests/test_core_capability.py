@@ -114,3 +114,53 @@ def test_capability_gap_shape():
     assert gap["searched_existing_tools"] is True
     assert gap["searched_backends"] is True
     assert gap["recommended_action"] == "agent_resolution_required"
+
+
+def test_verified_years_extracts_four_digit_years():
+    import capabilities as caps
+
+    assert caps.verified_years(["2026", "SOLIDWORKS 2026 SP1.1", "2024"]) == {2024, 2026}
+    assert caps.verified_years(None) == set()
+    assert caps.verified_years(["SW2026", "2024x"]) == {2024, 2026}
+    assert caps.verified_years(["12345"]) == set()
+
+
+def test_solidworks_host_year_from_payload_fields():
+    import capabilities as caps
+
+    assert caps.solidworks_host_year({"solidworks_year": 2027}) == 2027
+    assert caps.solidworks_host_year({"host_year": "2026"}) == 2026
+    assert caps.solidworks_host_year({"solidworks_version": "SOLIDWORKS 2027 SP0"}) == 2027
+    assert caps.solidworks_host_year({"solidworks_revision": "35.0.0"}) == 2027
+    assert caps.solidworks_host_year({}) is None
+    assert caps.solidworks_host_year(None) is None
+
+
+def test_unattended_allowed_blocks_unverified_host_year():
+    import capabilities as caps
+
+    assert caps.unattended_allowed(["holes_and_finishing"], solidworks_year=2027) is False
+    assert caps.unattended_allowed(["holes_and_finishing"], solidworks_year=2026) is True
+    assert caps.unattended_allowed(["sheet_metal"], solidworks_year=2026) is False
+
+
+def test_get_capability_status_exposes_unverified_host():
+    status = get_capability_status("holes_and_finishing", solidworks_year=2027)
+    assert status["host_version"] == 2027
+    assert status["host_version_verified"] is False
+    assert status["host_version_unverified"] is True
+    assert status["unattended_allowed"] is False
+
+
+def test_get_capability_status_verified_host():
+    status = get_capability_status("holes_and_finishing", solidworks_year=2026)
+    assert status["host_version_verified"] is True
+    assert status["host_version_unverified"] is False
+    assert status["unattended_allowed"] is True
+
+
+def test_get_capability_status_without_host_does_not_claim_verification():
+    status = get_capability_status("holes_and_finishing")
+    assert status["host_version"] is None
+    assert status["host_version_verified"] is None
+    assert status["host_version_unverified"] is False

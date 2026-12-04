@@ -20,6 +20,23 @@
 - 默认基准面是 `Front Plane`，中文版由 `sw_part.start_sketch()` 自动兼容。
 - 创建参数证据同时输出米和毫米字段，但毫米字段只用于报告，不回传 COM。
 
+## 切除方向
+
+单向切除默认沿既有方向延伸；当材料位于草图基准面的另一侧时（例如板位于 `Z=-20…0` 而草图画在 `Z=0` 的 Front Plane），默认方向会切向空侧，SolidWorks 返回空特征。
+
+所有创建函数（含 MCP 工具 `solidworks_create_hole_feature`）都提供可选参数 `reverse_direction`，显式指定反向单侧切除：
+
+- 省略时为 `false`，保持既有默认方向。
+- 设为 `true` 时，盲孔、通孔、沉孔的贯穿段与沉孔段、以及半圆端槽都反向切除。
+- 沉头孔的锥面倒角仍按草图面一侧的入口圆边生成，`reverse_direction` 只影响通孔切除。
+- 参数证据中的 `reverse_direction` 字段记录本次请求值；失败诊断的 `direction_reversed` 记录实际传给 `FeatureCut4` 的 `Dir` 标志。
+- 封装不会在失败时自动反向重试；方向必须由调用方显式给出。
+
+```python
+through = create_through_hole(model, (mm(0), mm(0)), mm(6), reverse_direction=True)
+```
+
+
 ## 示例
 
 ```python
