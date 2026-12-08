@@ -564,7 +564,7 @@ def build_drawing_spec(
         "projection": "first_angle",
         "paperSize": _pick_paper_size(width_mm, height_mm),
         "modelSizeMm": [round(width_mm, 3), round(height_mm, 3), round(float(thickness_mm), 3)],
-        "views": {view_name: {}, "sections": [{"id": "A-A", "parent": view_name}]},
+        "views": {view_name: {}, "sections": [{"id": "A-A", "baseView": view_name}]},
         "insertModelDimensions": False,
         "holeRequirements": hole_reqs,
         "requiredDimensions": required_dimensions,

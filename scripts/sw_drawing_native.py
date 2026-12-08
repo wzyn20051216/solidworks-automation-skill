@@ -17,7 +17,10 @@ def orientation(name):
     compact = re.sub(r"[^a-z\u4e00-\u9fff]", "", str(name).casefold())
     return {"front": "front", "frontview": "front", "前视": "front", "主视": "front",
             "top": "top", "topview": "top", "上视": "top", "俯视": "top",
-            "right": "right", "rightview": "right", "右视": "right"}.get(compact)
+            "bottom": "bottom", "bottomview": "bottom", "仰视": "bottom", "下视": "bottom",
+            "left": "left", "leftview": "left", "左视": "left",
+            "right": "right", "rightview": "right", "右视": "right",
+            "isometric": "isometric", "isometricview": "isometric", "轴测": "isometric", "等轴测": "isometric"}.get(compact)
 
 
 def _number(value, *, positive=False):
@@ -167,6 +170,7 @@ def target_matches(expected, actual):
 
 
 def map_views(drawing, creation):
+    """@brief 回读本次创建的标准视图；按请求集校验，允许任意视图子集。"""
     actual = get_com_member(get_com_member(drawing, "GetCurrentSheet"), "GetViews") or ()
     result = {}
     for record in creation["views"]:
@@ -174,8 +178,11 @@ def map_views(drawing, creation):
         candidates = [view for view in actual if get_com_member(view, "Name") == record["actual_name"]]
         if key and len(candidates) == 1:
             result[key] = candidates[0]
-    if set(result) != {"front", "top", "right"}:
-        raise ValueError("无法唯一回读标准视图")
+    requested = {orientation(record["name"]) for record in creation["views"]}
+    requested.discard(None)
+    missing = sorted(requested - set(result))
+    if "front" not in result:
+        raise ValueError("无法唯一回读主视图: " + (", ".join(missing) or "front"))
     return result
 
 
@@ -183,7 +190,10 @@ def create_dimensions(drawing, rows, views):
     validate_dimensions(rows)
     resolved = []
     for row in rows:
-        view = views[orientation(row["view"])]
+        key = orientation(row["view"])
+        if key not in views:
+            raise ValueError(f"尺寸 {row['id']} 引用的视图 {row['view']} 未在本次工程图中创建")
+        view = views[key]
         targets = row.get("targets", [row.get("target")])
         try:
             resolved.append((row, view, [resolve_target(view, target) for target in targets]))
