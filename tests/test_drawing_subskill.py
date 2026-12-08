@@ -112,7 +112,7 @@ def test_requested_scale_is_applied_only_when_it_fits_sheet():
 
 
 def test_generic_generator_blocks_unsupported_spec_before_com_mutation():
-    """@brief 剖视、局部视图和指定尺寸不能被通用生成器静默忽略。"""
+    """@brief 指定尺寸、孔表、标题栏字段和专业标注不能被通用生成器静默忽略。"""
     class MustNotBeTouched:
         def __getattr__(self, name):
             raise AssertionError(f"能力预检后不应访问 COM: {name}")
@@ -133,7 +133,6 @@ def test_generic_generator_blocks_unsupported_spec_before_com_mutation():
     assert result["status"] == "blocked"
     assert result["stage"] == "capability_preflight"
     assert {item["code"] for item in result["issues"]} >= {
-        "DRAWING_REQUESTED_VIEWS_UNSUPPORTED",
         "DRAWING_REQUIRED_DIMENSIONS_UNSUPPORTED",
         "DRAWING_HOLE_REQUIREMENTS_UNSUPPORTED",
         "DRAWING_TITLE_BLOCK_FIELDS_UNSUPPORTED",

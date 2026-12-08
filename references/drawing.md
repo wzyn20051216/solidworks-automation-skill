@@ -32,6 +32,80 @@ view = drawing.CreateDrawViewFromModelView3(
 | `*Trimetric` | 三等轴测 |
 | `*Dimetric` | 二等轴测 |
 
+> **本地化界面（如中文 SolidWorks）**：`CreateDrawViewFromModelView3` 只接受本地化
+> 视图名。中文 SW2026 真机确认 `*Front/*Top/*Isometric` 等英文名返回 `None`，可用名为
+> `*前视/*后视/*上视/*下视/*左视/*右视/*等轴测`。工作流会按候选名逐个回退
+> （`VIEW_CREATE_NAME_ALIASES`），失败时返回 `attempted_names` 便于排查。
+
+### 视图集与剖视/局部视图
+
+`DrawingSpec.views` 不再局限于三视图：`front` 必需，`top/bottom/left/right/isometric`
+可任意组合（2–6 个标准视图）。布局按第一角/第三角自动决定俯视、仰视、左视、右视
+所在的行列，轴测图固定放在右下角空位；全部视图必须回读成功，否则整次生成失败并
+返回 `DRAWING_VIEW_READBACK_INCOMPLETE`。
+
+```python
+# 剖视：必须先用 ActivateView 激活基础视图，InsertSketch 才会进入视图自带草图。
+drawing.ClearSelection2(True)
+drawing.ActivateView(baseViewName)
+drawing.SketchManager.InsertSketch(True)          # SW2026 成功返回 None
+segment = drawing.SketchManager.CreateLine(x1, y1, 0, x2, y2, 0)
+drawing.SketchManager.InsertSketch(True)          # 退出草图
+drawing.ClearSelection2(True)
+segment.Select4(False, empty_dispatch_variant())  # 用实体对象自身选中剖切线
+view = drawing.CreateSectionViewAt5(x, y, 0, "A", options, None, 0)
+
+# 局部放大：同样先画圆（CreateCircleByRadius）并选中。
+circle = drawing.SketchManager.CreateCircleByRadius(cx, cy, 0, radius)
+drawing.ClearSelection2(True)
+circle.Select4(False, empty_dispatch_variant())
+view = drawing.CreateDetailViewAt4(
+    x, y, 0,                 # 放置位置（图纸坐标，米）
+    style,                   # 0=标准 1=断裂 2=轮廓 3=圆 4=矩形
+    scale1, scale2,          # 必须都为正数；历史封装传 0 必然失败
+    label,                   # 视图标签
+    showType,                # 0=轮廓 1=圆 2=不显示
+    True,                    # fullOutline
+    False, False,            # jaggedOutline, noOutline
+    1                        # shapeIntensity
+)
+```
+
+SW2026 真机确认的三条硬约束：
+
+1. **必须 `ActivateView` 激活基础视图**。用 `SelectByID2(name,"DRAWINGVIEW")` 再
+   `InsertSketch` 会新建图纸级草图，剖切线因此不被识别，`CreateSectionViewAt5`
+   返回 `None`；`ActivateView` 后 `InsertSketch` 编辑的是视图自有草图
+   （`IView::GetSketch`）。
+2. **剖切线/局部圆必须用实体对象自身选中**。退出视图草图后 SolidWorks 会自动选中
+   父视图；`SelectByID2("Line1@草图1","SKETCHSEGMENT",...)` 对视图草图线段返回
+   `False`，须先 `ClearSelection2(True)`，再对 `CreateLine`/`CreateCircleByRadius`
+   返回的实体调用 `Select4(False, callout)`（选中类型 10，名称“直线1/圆弧1”）。
+3. **草图坐标是视图局部坐标**（原点为视图中心），不是图纸坐标；`positionMm`
+   才是图纸坐标。`create_auxiliary_views` 会用基础视图包围盒中心把
+   `lineMm/centerMm` 从图纸坐标换算为视图局部坐标。
+
+剖视 `options` 位：`1=不旋转对齐`、`2=偏移剖`、`4=反向`；`CreateSectionViewAt5`
+共 7 个参数，`CreateDetailViewAt4` 共 12 个参数。两者都必须回读 `IView.Type`
+（剖视=2，局部=3），返回对象类型不符即视为失败。`options`/`depth` 取值（0/32、
+0/0.02 等）均已验证可用，不是失败原因。
+
+`DrawingSpec` 中的结构化请求字段：
+
+```json
+{
+  "views": {
+    "front": {},
+    "sections": [{"id": "S1", "baseView": "front", "label": "A", "lineMm": [0, 10, 120, 10], "flip": false, "notAligned": false}],
+    "details": [{"id": "D1", "baseView": "front", "label": "B", "centerMm": [60, 40], "radiusMm": 8, "scale": "2:1", "style": 0, "showType": 1}]
+  }
+}
+```
+
+省略 `lineMm`/`centerMm`/`radiusMm`/`positionMm` 时由实现按基础视图包围盒推导，
+并在结果 `auxiliaryViews[].derived` 中列出推导字段；显式值一律以毫米为单位并经过
+Schema 与能力预检双重校验。
+
 ### 设置视图比例
 
 ```python
