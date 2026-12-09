@@ -1,6 +1,9 @@
 """结构化自动落图的可执行契约与原生证据审查。"""
+from contextlib import nullcontext
 from copy import deepcopy
 import json
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -106,6 +109,79 @@ def test_queued_output_collision_does_not_overwrite_existing_report(tmp_path, mo
     assert result["status"] == "blocked" and not result["outputs"]
     assert result["error_code"] == "DRAWING_OUTPUT_EXISTS"
     assert report.read_text(encoding="utf-8") == "previous-result"
+
+
+@pytest.mark.parametrize("scenario", ["measured", "empty_body", "wrong_configuration", "wrong_source", "wrong_scale"])
+def test_package_measures_part_and_checks_reopened_view_references(scenario, tmp_path, monkeypatch):
+    from scripts import sw_drawing, sw_drawing_package as package, sw_review
+
+    source = tmp_path / "plate.sldprt"
+    source.write_bytes(b"original source")
+    output = tmp_path / "out"
+    drawing_path = output / "drawing.slddrw"
+    payload = spec()
+    payload["sourceModel"] = str(source)
+    for field in ("modelSizeMm", "requiredDimensions", "professionalAnnotations"):
+        payload.pop(field)
+
+    body = SimpleNamespace(GetExtremePoint=lambda x, y, z, *_: (True, x * 0.04, y * 0.03, z * 0.01))
+    model = SimpleNamespace(
+        GetPathName=str(source), GetSaveFlag=False, GetType=1, GetDependencies2=lambda *_: (),
+        GetBodies2=lambda *_: () if scenario == "empty_body" else (body,),
+        ConfigurationManager=SimpleNamespace(ActiveConfiguration=SimpleNamespace(Name="Machined")),
+    )
+    reopened_model = SimpleNamespace(GetPathName=str(source), GetSaveFlag=False)
+    views = [SimpleNamespace(Name=name, ReferencedDocument=reopened_model, ReferencedConfiguration="Machined", ScaleRatio=(1, 1))
+             for name in ("front", "top", "right")]
+    if scenario == "wrong_configuration":
+        views[2].ReferencedConfiguration = "Blank"
+    if scenario == "wrong_source":
+        views[2].ReferencedDocument = SimpleNamespace(GetPathName=str(tmp_path / "other" / source.name))
+    if scenario == "wrong_scale":
+        views[2].ScaleRatio = (2, 1)
+    drawing = SimpleNamespace(ForceRebuild3=lambda *_: True)
+    sheet = SimpleNamespace(GetViews=views, GetProperties2=(0, 0, 1, 1, 1, 0.42, 0.297, 0))
+    reopened = SimpleNamespace(GetPathName=str(drawing_path), GetCurrentSheet=sheet, Extension=object())
+
+    def generate(doc, resolved_spec, *_args, **_kwargs):
+        assert doc is drawing
+        assert resolved_spec["modelSizeMm"] == [80, 60, 20]
+        assert _kwargs["fresh_drawing"] is True
+        return {"status": "pass", "layout": {"scale_ratio": [1, 1]}, "views": {"views": [
+            {"name": view.Name, "actual_name": view.Name} for view in views
+        ]}}
+
+    def close(**_):
+        del model.GetSaveFlag
+
+    sw = SimpleNamespace(GetOpenDocumentByName=lambda path: reopened_model if Path(path) == source else None)
+    session = SimpleNamespace(sw=sw, _documents=lambda: [], open=lambda path, **_: model if Path(path) == source else reopened,
+                              new_drawing=lambda: drawing, save=lambda *_: True, close=close)
+    monkeypatch.setattr(package, "SolidWorksReadGuard", nullcontext)
+    monkeypatch.setattr(package, "SolidWorksSession", lambda **_: nullcontext(session))
+    monkeypatch.setattr(sw_drawing, "generate_drawing_from_spec", generate)
+    monkeypatch.setattr(sw_drawing, "inspect_drawing_structure", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(sw_drawing, "export_sheet_to_pdf", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(sw_review, "save_review_previews", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(sw_drawing_review, "review_drawing_artifacts", lambda *_args, **_kwargs: {"status": "review_required"})
+
+    result = package.generate_package(payload, output)
+    assert source.read_bytes() == b"original source"
+    assert "modelSizeMm" not in payload
+    if scenario == "empty_body":
+        assert result["error_code"] == "DRAWING_MODEL_SIZE_READ_FAILED"
+        assert not output.exists()
+    elif scenario != "measured":
+        assert result["status"] == "blocked" and not result["outputs"]
+        assert "right" in result["message"]
+    else:
+        assert result["status"] == "review_required", result
+        evidence = json.loads(Path(result["reportPath"]).read_text(encoding="utf-8"))["modelSizeEvidence"]
+        assert evidence["sizeMm"] == [80, 60, 20]
+        assert evidence["configuration"] == "Machined"
+        assert evidence["reopenedViews"] == {
+            view.Name: {"sourceModel": str(source), "configuration": "Machined"} for view in views
+        }
 
 
 @pytest.mark.parametrize("change", ["tolerance", "modifier", "frame_missing", "target", "id", "note"])
