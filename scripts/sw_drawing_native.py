@@ -11,6 +11,12 @@ from scripts.sw_gdt_annotation import build_gtol_xmls, referenced_datums
 from scripts.sw_gdt_copy import resolve_target, _persistent_id, _same_id, _resolve_plan, create_annotations
 
 DIMENSION_TYPES = {"linear": {2, 11, 12}, "overall": {2, 11, 12}, "diameter": {6}, "radius": {5}, "angular": {3}}
+NATIVE_ANNOTATIONS = ("datums", "geometricTolerances", "holeCallouts")
+
+
+def requires_native_drawing(spec):
+    annotations = spec.get("professionalAnnotations") or {}
+    return bool(spec.get("requiredDimensions")) or any(annotations.get(key) for key in NATIVE_ANNOTATIONS)
 
 
 def orientation(name):
@@ -75,13 +81,35 @@ def validate_native_requests(spec):
         validate_dimensions(dimensions)
     except (ValueError, TypeError, AttributeError) as error:
         issues.append({"code": "DRAWING_REQUIRED_DIMENSIONS_UNSUPPORTED", "path": "requiredDimensions", "message": str(error)})
-    if dimensions and spec.get("insertModelDimensions") is True:
-        issues.append({"code": "DRAWING_DIMENSION_MODE_CONFLICT", "path": "insertModelDimensions", "message": "显式尺寸与批量模型尺寸导入不可同时启用，避免重复标注"})
     requests = spec.get("professionalAnnotations") or {}
-    if (dimensions or any(requests.get(key) for key in ("datums", "geometricTolerances"))) and spec.get("documentType") != "part":
-        issues.append({"code": "DRAWING_NATIVE_PART_REQUIRED", "path": "documentType", "message": "原生尺寸/GD&T 自动落图当前仅支持单零件，装配体须使用专项入口"})
+    hole_callouts = requests.get("holeCallouts") or []
+    if (dimensions or hole_callouts) and spec.get("insertModelDimensions") is True:
+        issues.append({"code": "DRAWING_DIMENSION_MODE_CONFLICT", "path": "insertModelDimensions", "message": "显式尺寸或孔标注与批量模型尺寸导入不可同时启用"})
+    if requires_native_drawing(spec) and spec.get("documentType") != "part":
+        issues.append({"code": "DRAWING_NATIVE_PART_REQUIRED", "path": "documentType", "message": "原生尺寸、孔标注和 GD&T 自动落图当前仅支持单零件"})
+    location_rows = []
+    if hole_callouts:
+        from jsonschema import Draft202012Validator
+        from scripts.drawing_spec import SCHEMA_PATH
+        schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+        validator = Draft202012Validator({"$defs": schema["$defs"], "$ref": "#/$defs/wizardHoleCallout"})
+        features = set()
+        for index, row in enumerate(hole_callouts):
+            path = f"professionalAnnotations.holeCallouts[{index}]"
+            if not validator.is_valid(row) or not orientation(row.get("view")) or not row["featureName"].strip():
+                issues.append({"code": "DRAWING_HOLE_CALLOUT_SPEC_INVALID", "path": path,
+                               "message": "原生孔标注需要孔向导特征名、标准视图和图纸位置，可选明确基准边"})
+                continue
+            key = orientation(row["view"]), row["featureName"]
+            locations = row.get("locations", [])
+            if key in features or len({location["axis"] for location in locations}) != len(locations):
+                issues.append({"code": "DRAWING_HOLE_CALLOUT_SPEC_INVALID", "path": path,
+                               "message": "同一视图的每个孔特征设置一次孔标注，每个定位方向使用一条基准边"})
+            features.add(key)
+            location_rows.extend(locations)
     sheet_mm = {"A4": (297, 210), "A3": (420, 297), "A2": (594, 420), "A1": (841, 594), "A0": (1189, 841)}.get(spec.get("paperSize"))
-    placed = list(dimensions) + [row for key in ("datums", "geometricTolerances") for row in requests.get(key) or []]
+    placed = list(dimensions) + [row for key in NATIVE_ANNOTATIONS for row in requests.get(key) or []]
+    placed += location_rows
     placed += [row for row in (spec.get("views") or {}).values() if isinstance(row, dict)]
     if sheet_mm and any(isinstance(row, dict) and "positionMm" in row and
                         (not _position(row["positionMm"]) or any(v >= bound for v, bound in zip(row["positionMm"], sheet_mm))) for row in placed):
@@ -91,7 +119,8 @@ def validate_native_requests(spec):
         if any(not isinstance(row, dict) or "target" not in row or not orientation(row.get("view")) for row in rows):
             issues.append({"code": "DRAWING_PROFESSIONAL_ANNOTATIONS_UNSUPPORTED", "path": "professionalAnnotations." + key, "message": "必须使用结构化几何目标，不能用文字替代原生标注"})
     ids = [row.get("id") for row in dimensions if isinstance(row, dict)]
-    ids += [row.get("id") for key in ("datums", "geometricTolerances") for row in requests.get(key) or [] if isinstance(row, dict)]
+    ids += [row.get("id") for key in NATIVE_ANNOTATIONS for row in requests.get(key) or [] if isinstance(row, dict)]
+    ids += [row["id"] for row in location_rows]
     if ids and (any(not isinstance(item, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,63}", item) for item in ids) or len(set(ids)) != len(ids)):
         issues.append({"code": "DRAWING_BINDING_ID_INVALID", "path": "id", "message": "可执行标注 ID 必须唯一且为 1..64 位字母开头的字母数字、点、横线或下划线"})
     available = {row["label"] for row in requests.get("datums") or [] if isinstance(row, dict) and "label" in row}
@@ -186,6 +215,22 @@ def map_views(drawing, creation):
     return result
 
 
+def select_drawing_edges(drawing, view, edges):
+    name = str(get_com_member(view, "Name"))
+    if not get_com_member(drawing, "ActivateView", name):
+        raise RuntimeError("不能激活尺寸视图")
+    get_com_member(drawing, "ClearSelection2", True)
+    manager = get_com_member(drawing, "SelectionManager")
+    data = get_com_member(manager, "CreateSelectData")
+    data.View = view
+    for index, edge in enumerate(edges):
+        if not get_com_member(edge, "Select4", bool(index), data):
+            raise RuntimeError("尺寸边线选择失败")
+    if get_com_member(manager, "GetSelectedObjectCount2", -1) != len(edges):
+        raise RuntimeError("尺寸选择数与计划不一致")
+    return name
+
+
 def create_dimensions(drawing, rows, views):
     validate_dimensions(rows)
     resolved = []
@@ -201,18 +246,7 @@ def create_dimensions(drawing, rows, views):
             raise ValueError(f"尺寸 {row['id']}：{error}") from error
     result = {}
     for row, view, targets in resolved:
-        name = str(get_com_member(view, "Name"))
-        if not get_com_member(drawing, "ActivateView", name):
-            raise RuntimeError("不能激活尺寸视图")
-        get_com_member(drawing, "ClearSelection2", True)
-        manager = get_com_member(drawing, "SelectionManager")
-        data = get_com_member(manager, "CreateSelectData")
-        data.View = view
-        for index, edge in enumerate(targets):
-            if not get_com_member(edge, "Select4", bool(index), data):
-                raise RuntimeError("尺寸边线选择失败")
-        if get_com_member(manager, "GetSelectedObjectCount2", -1) != len(targets):
-            raise RuntimeError("尺寸选择数与计划不一致")
+        name = select_drawing_edges(drawing, view, targets)
         kind = row["kind"]
         method = {"diameter": "AddDiameterDimension2", "radius": "AddRadialDimension2", "angular": "AddDimension2"}.get(kind)
         if kind in {"linear", "overall"}:

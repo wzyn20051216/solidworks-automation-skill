@@ -3,7 +3,9 @@
   "title": "SolidWorks Engineering DrawingSpec",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "sourceModel", "documentType", "standard", "projection", "paperSize", "modelSizeMm", "views", "outputs"],
+  "required": ["schemaVersion", "sourceModel", "documentType", "standard", "projection", "paperSize", "views", "outputs"],
+  "if": { "required": ["documentType"], "properties": { "documentType": { "enum": ["assembly", "sheet_metal"] } } },
+  "then": { "required": ["modelSizeMm"] },
   "properties": {
     "schemaVersion": { "const": "1.0" },
     "sourceModel": { "type": "string", "minLength": 1 },
@@ -11,7 +13,13 @@
     "standard": { "enum": ["GB_T", "ISO"] },
     "projection": { "enum": ["first_angle", "third_angle"] },
     "paperSize": { "enum": ["A4", "A3", "A2", "A1", "A0"] },
-    "modelSizeMm": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number", "exclusiveMinimum": 0 } },
+    "modelSizeMm": {
+      "description": "模型坐标系 X/Y/Z 方向的外形尺寸，单位毫米。零件省略时由受控出图包回读。",
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": { "type": "number", "exclusiveMinimum": 0 }
+    },
     "insertModelDimensions": { "type": "boolean" },
     "templateCandidates": { "type": "array", "items": { "type": "string" } },
     "views": {
@@ -25,8 +33,20 @@
         "left": { "type": "object" },
         "right": { "type": "object" },
         "isometric": { "type": "object" },
-        "sections": { "type": "array", "items": { "$ref": "#/$defs/sectionView" } },
-        "details": { "type": "array", "items": { "$ref": "#/$defs/detailView" } }
+        "sections": {
+          "type": "array",
+          "items": {
+            "type": "object", "if": {"required": ["parentView"]},
+            "then": {"$ref": "#/$defs/modelSectionView"}, "else": {"$ref": "#/$defs/sectionView"}
+          }
+        },
+        "details": {
+          "type": "array",
+          "items": {
+            "type": "object", "if": {"required": ["parentView"]},
+            "then": {"$ref": "#/$defs/modelDetailView"}, "else": {"$ref": "#/$defs/detailView"}
+          }
+        }
       }
     },
     "scale": {
@@ -72,6 +92,18 @@
         "notAligned": { "type": "boolean" }
       }
     },
+    "modelSectionView": {
+      "type": "object",
+      "required": ["id", "parentView", "axis", "throughMm", "positionMm"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Z]$"},
+        "parentView": {"enum": ["front", "top", "bottom", "left", "right"]},
+        "axis": {"enum": ["horizontal", "vertical"]},
+        "throughMm": {"$ref": "#/$defs/point"},
+        "positionMm": {"$ref": "#/$defs/position"}
+      }
+    },
     "detailView": {
       "type": "object",
       "required": ["id"],
@@ -91,6 +123,19 @@
         },
         "style": { "type": "integer", "minimum": 0, "maximum": 4 },
         "showType": { "type": "integer", "minimum": 0, "maximum": 2 }
+      }
+    },
+    "modelDetailView": {
+      "type": "object",
+      "required": ["id", "parentView", "centerMm", "radiusMm", "positionMm", "scale"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Z]$"},
+        "parentView": {"enum": ["front", "top", "bottom", "left", "right"]},
+        "centerMm": {"$ref": "#/$defs/point"},
+        "radiusMm": {"type": "number", "exclusiveMinimum": 0},
+        "positionMm": {"$ref": "#/$defs/position"},
+        "scale": {"$ref": "#/properties/scale"}
       }
     },
     "dimension": {
@@ -126,7 +171,10 @@
       "properties": {
         "centerMarks": { "type": "array", "items": { "$ref": "#/$defs/centerMarkAnnotation" } },
         "centerLines": { "type": "array", "items": { "$ref": "#/$defs/countAnnotation" } },
-        "holeCallouts": { "type": "array", "items": { "$ref": "#/$defs/textAnnotation" } },
+        "holeCallouts": {
+          "type": "array",
+          "items": { "oneOf": [{"$ref": "#/$defs/textAnnotation"}, {"$ref": "#/$defs/wizardHoleCallout"}] }
+        },
         "datums": {"type": "array", "items": {"oneOf": [{"$ref": "#/$defs/textAnnotation"}, {"$ref": "#/$defs/datum"}]}},
         "geometricTolerances": {"type": "array", "items": {"oneOf": [{"$ref": "#/$defs/textAnnotation"}, {"$ref": "#/$defs/gtol"}]}},
         "surfaceFinishSymbols": { "type": "array", "items": { "$ref": "#/$defs/textAnnotation" } },
@@ -168,6 +216,42 @@
         "view": { "type": "string", "minLength": 1 },
         "text": { "type": "string", "minLength": 1 },
         "count": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "wizardHoleCallout": {
+      "type": "object",
+      "required": ["id", "view", "featureName", "positionMm"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "view": {"type": "string", "minLength": 1},
+        "featureName": {"type": "string", "minLength": 1, "maxLength": 256},
+        "positionMm": {"$ref": "#/$defs/position"},
+        "locations": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 2,
+          "items": {
+            "type": "object",
+            "required": ["id", "axis", "datumEdge", "positionMm"],
+            "additionalProperties": false,
+            "properties": {
+              "id": {"$ref": "#/$defs/id"},
+              "axis": {"enum": ["horizontal", "vertical"]},
+              "datumEdge": {
+                "type": "object",
+                "required": ["kind", "startMm", "endMm"],
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {"const": "line"},
+                  "startMm": {"$ref": "#/$defs/point"},
+                  "endMm": {"$ref": "#/$defs/point"}
+                }
+              },
+              "positionMm": {"$ref": "#/$defs/position"}
+            }
+          }
+        }
       }
     },
     "id": {"type": "string", "minLength": 1, "maxLength": 128},

@@ -63,7 +63,9 @@ def validate_drawing_spec(source: str | Path | Mapping[str, Any]) -> dict[str, A
         return {"status": "blocked", "schema_version": SCHEMA_VERSION, "issues": [_issue("DRAWING_SPEC_INVALID", str(exc))]}
 
     issues: list[dict[str, str]] = _schema_issues(spec)
-    required = ("schemaVersion", "sourceModel", "documentType", "standard", "projection", "paperSize", "modelSizeMm", "views", "outputs")
+    required = ("schemaVersion", "sourceModel", "documentType", "standard", "projection", "paperSize", "views", "outputs")
+    if spec.get("documentType") in ("assembly", "sheet_metal"):
+        required += ("modelSizeMm",)
     for field in required:
         if field not in spec:
             issues.append(_issue("DRAWING_SPEC_REQUIRED_FIELD_MISSING", f"缺少必填字段: {field}", path=field))
@@ -111,10 +113,20 @@ def validate_drawing_spec(source: str | Path | Mapping[str, Any]) -> dict[str, A
                            "right": "right", "rightview": "right", "右视": "right"}
     professional_annotations = spec.get("professionalAnnotations") or {}
     center_mark_specs = professional_annotations.get("centerMarks", []) if isinstance(professional_annotations, dict) else []
-    executable = any("target" in item or "targets" in item for item in spec.get("requiredDimensions") or [] if isinstance(item, dict)) or any("target" in item for key in ("datums", "geometricTolerances") for item in professional_annotations.get(key) or [] if isinstance(item, dict))
+    executable = (
+        any("target" in item or "targets" in item for item in spec.get("requiredDimensions") or [] if isinstance(item, dict))
+        or any("target" in item for key in ("datums", "geometricTolerances") for item in professional_annotations.get(key) or [] if isinstance(item, dict))
+        or any("featureName" in item for item in professional_annotations.get("holeCallouts") or [] if isinstance(item, dict))
+    )
     if executable and not issues:
         from scripts.sw_drawing_native import validate_native_requests
-        issues.extend({**item, "severity": "error"} for item in validate_native_requests(spec))
+        # 原有文字型孔标注仍是有效的审查要求。生成器会独立检查可执行性。
+        native_requests = {
+            **professional_annotations,
+            "holeCallouts": [item for item in professional_annotations.get("holeCallouts") or [] if "featureName" in item],
+        }
+        native_spec = {**spec, "professionalAnnotations": native_requests}
+        issues.extend({**item, "severity": "error"} for item in validate_native_requests(native_spec))
     for index, item in enumerate(center_mark_specs or []):
         if not isinstance(item, dict):
             continue

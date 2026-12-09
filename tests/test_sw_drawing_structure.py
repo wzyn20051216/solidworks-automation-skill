@@ -13,6 +13,7 @@ from scripts.sw_drawing import (
     insert_dimensions,
     plan_standard_view_layout,
     select_drawing_template,
+    setup_current_sheet,
     setup_current_sheet_as_a3,
 )
 from scripts.sw_review import review_drawing_layout
@@ -929,6 +930,34 @@ def test_setup_current_sheet_as_a3_uses_verified_signature(tmp_path):
     assert len(drawing.args) == 17
 
 
+@pytest.mark.parametrize("remove_modified_notes", [True, False])
+def test_a2_third_angle_controls_prior_sheet_format_notes(tmp_path, remove_modified_notes):
+    template = tmp_path / "a2 - iso.slddrt"
+    template.touch()
+
+    class Sheet:
+        def GetName(self):
+            return "Sheet1"
+
+    class Drawing:
+        def GetCurrentSheet(self):
+            return Sheet()
+
+        def SetupSheet6(self, *args):
+            self.args = args
+            return True
+
+    drawing = Drawing()
+    options = {"remove_modified_notes": True} if remove_modified_notes else {}
+    result = setup_current_sheet(drawing, [template], paper_size="A2", projection="third_angle",
+                                 require_gbt=False, **options)
+
+    assert result["status"] == "pass"
+    assert drawing.args[5] is False  # FirstAngle
+    assert drawing.args[6] == str(template.resolve())
+    assert drawing.args[10] is remove_modified_notes  # RemoveModifiedNotes
+
+
 def test_review_drawing_layout_reports_dimension_and_title_collisions():
     """@brief 尺寸互压及视图侵入标题栏必须返回稳定错误码。"""
     result = review_drawing_layout({
@@ -1171,11 +1200,18 @@ def test_blank_section_view_label_is_not_reported_as_user_note_intrusion():
     assert not any(item["code"] == "DRAWING_NOTE_VIEW_INTRUSION" for item in result["findings"])
 
 
-def test_inspection_marks_blank_section_owned_note_as_view_label():
-    """@brief 新生成的结构证据应显式记录标签所属视图及标签类型。"""
+@pytest.mark.parametrize("view_type,text,linked_text,expected", [
+    (2, "", "<VLLABEL>", "view_label"),
+    (3, "<VLLABEL>/<VLSCALEV>", "<STACK><VLLABEL><OVER><VLSCALEV></STACK>", "view_label"),
+    (3, "Check wall thickness", "Check wall thickness", "note"),
+])
+def test_inspection_records_native_view_label_ownership(view_type, text, linked_text, expected):
+    """@brief 原生标签只豁免所属视图的外框，普通注释仍参加碰撞审查。"""
     class Note:
+        PropertyLinkedText = linked_text
+
         def GetText(self):
-            return ""
+            return text
 
         def GetExtent(self):
             return (0.24, 0.095, 0.0, 0.26, 0.102, 0.0)
@@ -1186,16 +1222,19 @@ def test_inspection_marks_blank_section_owned_note_as_view_label():
         def GetPosition(self):
             return (0.25, 0.10, 0.0)
 
-    class SectionView(FakeView):
-        Name = "剖面视图 A-A"
-        Type = 2
+    class DerivedView(FakeView):
+        Name = "Derived"
+        Type = view_type
+
+        def GetOutline(self):
+            return (0.24, 0.10, 0.32, 0.18)
 
         def GetNotes(self):
             return [Note()]
 
     class Sheet(FakeSheet):
         def GetViews(self):
-            return [SectionView()]
+            return [DerivedView()]
 
     class Drawing(FakeDrawing):
         def GetSheet(self, _name):
@@ -1203,5 +1242,9 @@ def test_inspection_marks_blank_section_owned_note_as_view_label():
 
     result = inspect_drawing_structure(Drawing())
 
-    assert result["notes"][0]["note_kind"] == "view_label"
-    assert result["notes"][0]["owner_view"] == "剖面视图 A-A"
+    assert result["notes"][0]["note_kind"] == expected
+    assert result["notes"][0]["owner_view"] == "Derived"
+    result["views"].append({"name": "Front", "box": {"left": 0.21, "bottom": 0.08, "right": 0.245, "top": 0.13}})
+    findings = review_drawing_layout(result)["findings"]
+    hits = {finding["second"]["name"] for finding in findings if finding["code"] == "DRAWING_NOTE_VIEW_INTRUSION"}
+    assert hits == ({"Front"} if expected == "view_label" else {"Front", "Derived"})

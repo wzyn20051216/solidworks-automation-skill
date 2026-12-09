@@ -11,7 +11,9 @@ if not __package__:
 
 from scripts.drawing_spec import validate_drawing_spec
 from scripts.sw_connect import get_com_member
+from scripts.sw_document_data import _active_configuration_name
 from scripts.sw_file_rename import _valid_filename
+from scripts.sw_measure import collect_bounding_box, collect_exact_part_bounding_box
 from scripts.sw_read_guard import SolidWorksReadGuard
 from scripts.sw_rename_copy import _open_checked, _sha256
 from scripts.sw_session import SolidWorksSession
@@ -22,7 +24,9 @@ def generate_package(spec_source, output_dir, drawing_filename="drawing.slddrw",
     from scripts.sw_drawing_review import review_drawing_artifacts
     from scripts.sw_review import save_review_previews, inspect_bmp_preview, collect_geometry_measurements
     from scripts.sw_gdt_copy import _capture_saved_positions, _verify_reopened
-    from scripts.sw_drawing_native import verify_dimensions
+    from scripts.sw_drawing_native import map_views, requires_native_drawing, verify_dimensions
+    from scripts.sw_drawing_hole_callout import verify_wizard_callouts
+    from scripts.sw_drawing_views import auto_front_requested, requires_view_automation, select_main_view, verify_derived_views, verify_projected_views
 
     validation = validate_drawing_spec(spec_source)
     if not isinstance(overwrite, bool):
@@ -45,7 +49,10 @@ def generate_package(spec_source, output_dir, drawing_filename="drawing.slddrw",
     for path in (drawing_path, pdf_path, report_path):
         if path.is_symlink() or (path.exists() and not overwrite):
             raise ValueError("输出已存在或为符号链接，拒绝覆盖")
-    native = bool(spec.get("requiredDimensions")) or any((spec.get("professionalAnnotations") or {}).get(key) for key in ("datums", "geometricTolerances"))
+    auto_front = auto_front_requested(spec)
+    native = requires_native_drawing(spec) or requires_view_automation(spec)
+    infer_model_size = "modelSizeMm" not in spec
+    measure_model_size = infer_model_size or auto_front
     hashes = {source: _sha256(source)}
     result = {"status": "blocked", "capability": "solidworks-engineering-drawing", "sourceModel": str(source),
               "outputs": {}, "manual_review_required": True}
@@ -66,8 +73,24 @@ def generate_package(spec_source, output_dir, drawing_filename="drawing.slddrw",
             for index in range(1, len(dependencies), 2):
                 path = Path(str(dependencies[index])).resolve(strict=True)
                 hashes[path] = _sha256(path)
-            if native:
-                from scripts.sw_measure import collect_bounding_box
+            if measure_model_size:
+                configuration = _active_configuration_name(model)
+                bounds = collect_exact_part_bounding_box(model)
+                size_mm = bounds["size_mm"]
+                if (
+                    not configuration
+                    or bounds["errors"]
+                    or len(size_mm or []) != 3
+                    or any(not math.isfinite(size) or size <= 0 for size in size_mm)
+                ):
+                    return {**result, "stage": "model_size", "error_code": "DRAWING_MODEL_SIZE_READ_FAILED",
+                            "message": "无法从源零件的活动配置回读完整、有效的实体外形尺寸",
+                            "configuration": configuration, "measurement": bounds}
+                if not infer_model_size and any(not math.isclose(a, b, abs_tol=.01, rel_tol=0) for a, b in zip(size_mm, spec["modelSizeMm"])):
+                    raise ValueError("modelSizeMm 与源零件实体极值不一致")
+                spec["modelSizeMm"] = size_mm
+                result["modelSizeEvidence"] = {"method": "IBody2.GetExtremePoint", "configuration": configuration, "sizeMm": size_mm}
+            elif native:
                 bounds = collect_bounding_box(model)
                 if bounds.get("errors") or len(bounds.get("size_mm") or []) != 3 or any(not math.isclose(a, b, abs_tol=.01, rel_tol=0) for a, b in zip(bounds["size_mm"], spec["modelSizeMm"])):
                     raise ValueError("modelSizeMm 与真实模型包围盒不一致")
@@ -76,11 +99,23 @@ def generate_package(spec_source, output_dir, drawing_filename="drawing.slddrw",
                 title = str(get_com_member(document, "GetTitle") or "")
                 if (Path(path).name.casefold() == drawing_path.name.casefold() or title.casefold() in {drawing_path.name.casefold(), drawing_path.stem.casefold()}):
                     raise ValueError("已打开同名输出文档，拒绝复用或关闭用户文档")
+            context = {}
+            if auto_front:
+                probe = session.new_drawing()
+                try:
+                    context["main_view_selection"] = select_main_view(probe, model, str(source), size_mm, configuration)
+                    if get_com_member(model, "GetSaveFlag") not in (False, 0):
+                        raise RuntimeError("选择主视图时源零件出现未保存修改")
+                finally:
+                    session.close(model=probe)
+                model = _open_checked(session, source)
+                if _active_configuration_name(model) != configuration or get_com_member(model, "GetSaveFlag") not in (False, 0):
+                    raise RuntimeError("选择主视图后源模型状态变化")
             output.mkdir(parents=True, exist_ok=True)
             drawing = session.new_drawing()
-            context = {}
             generation = generate_drawing_from_spec(drawing, spec, str(source), template_candidates=spec.get("templateCandidates"),
-                                                    sw_app=session.sw, initial_save_path=drawing_path, evidence_context=context)
+                                                    sw_app=session.sw, initial_save_path=drawing_path, evidence_context=context,
+                                                    fresh_drawing=True)
             if generation.get("status") in {"failed", "blocked"}:
                 result.update(generation=generation, error_code=generation.get("error_code"), stage=generation.get("stage"))
             else:
@@ -91,20 +126,45 @@ def generate_package(spec_source, output_dir, drawing_filename="drawing.slddrw",
                 dimensions = context.get("dimensions") or {}
                 for record in dimensions.values():
                     record["saved_position"] = get_com_member(get_com_member(record["object"], "GetAnnotation"), "GetPosition")
+                hole_records = context.get("hole_records") or {}
+                for record in hole_records.values():
+                    record["saved_position"] = get_com_member(record["object"], "GetPosition")
+                if get_com_member(model, "GetSaveFlag") not in (False, 0):
+                    raise RuntimeError("出图期间源模型出现未保存修改")
                 session.close(model=drawing)
                 drawing = _open_checked(session, drawing_path)
-                if native:
-                    from scripts.sw_drawing_native import map_views
-                    sheet = get_com_member(drawing, "GetCurrentSheet")
-                    properties = get_com_member(sheet, "GetProperties2")
-                    if len(properties) != 8 or not math.isclose(properties[2] / properties[3], generation["layout"]["scale"], abs_tol=1e-8, rel_tol=0):
-                        raise RuntimeError("重开后图纸比例不一致")
-                    for view in map_views(drawing, generation["views"]).values():
-                        ratio = get_com_member(view, "ScaleRatio")
-                        if not math.isclose(ratio[0] / ratio[1], generation["layout"]["scale"], abs_tol=1e-8, rel_tol=0):
-                            raise RuntimeError("重开后视图比例不一致")
+                # SolidWorks 可能在关闭图纸时卸载关联模型，重开后需要匹配全路径的新句柄。
+                model = get_com_member(session.sw, "GetOpenDocumentByName", str(source))
+                if model is None or Path(str(get_com_member(model, "GetPathName") or "")).resolve() != source:
+                    raise RuntimeError("重开图纸后无法确认源模型")
+                reopened_views = map_views(drawing, generation["views"])
+                if len(reopened_views) != len(generation["views"]["views"]):
+                    raise RuntimeError("重开图纸后未能回读全部请求的标准视图")
+                numerator, denominator = generation["layout"]["scale_ratio"]
+                planned_scale = numerator / denominator
+                properties = get_com_member(get_com_member(drawing, "GetCurrentSheet"), "GetProperties2")
+                if len(properties) != 8 or not math.isclose(properties[2] / properties[3], planned_scale, abs_tol=1e-8, rel_tol=0):
+                    raise RuntimeError("重开后图纸比例不一致")
+                for orientation, view in reopened_views.items():
+                    ratio = get_com_member(view, "ScaleRatio")
+                    if not math.isclose(ratio[0] / ratio[1], planned_scale, abs_tol=1e-8, rel_tol=0):
+                        raise RuntimeError(f"{orientation} 视图重开后的比例不一致")
+                if measure_model_size:
+                    references = {}
+                    for orientation, view in reopened_views.items():
+                        document = get_com_member(view, "ReferencedDocument")
+                        model_path = str(get_com_member(document, "GetPathName") or "")
+                        actual_configuration = str(get_com_member(view, "ReferencedConfiguration") or "")
+                        if not model_path or Path(model_path).resolve() != source or actual_configuration != configuration:
+                            raise RuntimeError(f"{orientation} 视图重开后的源文件或配置不一致: {model_path!r}, {actual_configuration!r}")
+                        references[orientation] = {"sourceModel": model_path, "configuration": actual_configuration}
+                    result["modelSizeEvidence"]["reopenedViews"] = references
+                if auto_front:
+                    verify_projected_views(reopened_views, generation["mainViewSelection"], spec["projection"])
+                verify_derived_views(drawing, generation.get("derivedViews") or [], reopened_views)
                 _verify_reopened(drawing, records)
                 verify_dimensions(drawing, dimensions)
+                verify_wizard_callouts(drawing, hole_records, reopened_views)
                 structure = inspect_drawing_structure(drawing, paper_size_hint=spec["paperSize"], title_block_box=generation["layout"].get("title_block_box"))
                 generation["structure"] = structure
                 pdf_ok = export_sheet_to_pdf(drawing, str(pdf_path), sw_app=session.sw)
@@ -112,7 +172,8 @@ def generate_package(spec_source, output_dir, drawing_filename="drawing.slddrw",
                 preview_evidence = [inspect_bmp_preview(path) for path in previews]
                 geometry = collect_geometry_measurements(model) if spec.get("holeRequirements") else None
                 review = review_drawing_artifacts(spec, structure=structure, pdf_path=pdf_path if pdf_ok else None,
-                                                 preview_evidence=preview_evidence, model_evidence=geometry)
+                                                 preview_evidence=preview_evidence, model_evidence=geometry,
+                                                 derived_dimensions=(generation.get("professionalAnnotations") or {}).get("holeLocationDimensions"))
                 status = review.get("status", "review_required")
                 if native and status == "pass":
                     status = "review_required"

@@ -39,6 +39,9 @@ python SKILL_DIR/scripts/cad_studio.py doctor
 - 检测不到 SolidWorks/AutoCAD 时，只阻断 `SLDPRT/SLDASM/SLDDRW/DWG` 等原生格式；开放格式任务优先路由到 `headless_open_format_writing`。
 - 需要设计规则审查或丝杠/皮带电机扭矩初筛时，读取 `references/design-rule-check.md` 和 `references/drive-sizing.md`，以用户提供或经验证采集的中性文档为输入；缺失证据标为 `review_required`，结果必须由工程师复核。
 - 需要识别钻孔面板孔位或规划图纸候选时，读取 `subskills/solidworks-engineering-drawing/references/drilling-panel-gdt.md`；孔型、基准和公差不得凭几何猜定，候选规格不得冒充已验证工程图。
+- 从已保存的零件生成二维工程图时，使用 MCP `solidworks_generate_drawing` 或 `scripts/sw_drawing_package.py`。零件规格可省略 `modelSizeMm`，由源模型驱动标准视图排布。最小规格见工程图子技能的 [出图参考](subskills/solidworks-engineering-drawing/references/drawing.md)。
+- 需要自动选主视、剖开腔体或放大局部时，从同一入口提交 `views.front.orientation`、`views.sections` 和 `views.details`。SW2026 单零件的字段、坐标和出图证据见 [主视与派生视图](subskills/solidworks-engineering-drawing/references/drawing.md#自动主视剖视和局部放大)。
+- 需要把孔向导的盲孔、贯穿柱形沉孔或直盲槽标到工程图时，通过同一入口提交特征名和视图。以明确基准边生成圆孔定位尺寸的用法见 [孔向导标注](subskills/solidworks-engineering-drawing/references/hole-callouts.md)。
 - 用户要求基准、复合公差框或 GD&T 自动落图时，读取 `subskills/solidworks-engineering-drawing/references/native-gdt.md`。已有图纸先用 `scripts/sw_gdt_copy.py --source 图纸.slddrw --inspect` 查明目标，再写新副本；从模型新出图使用现有 MCP `solidworks_generate_drawing` 或 `scripts/sw_drawing_package.py`，提供结构化尺寸、基本尺寸、基准及单框/复合框要求。SW2026 保存重开核验原生关联、全部层和基准材料修饰，源文件保留，结果需目视复核；旧自由文字不猜测落图。
 - 公共基准、子基准组、投影公差带、轮廓偏置、CZ/SZ、局部范围和其他高级 GD&T，继续读取 `subskills/solidworks-engineering-drawing/references/gdt-extended-options.md`，通过同一工具提交结构化成员与 `options`；每个成员都须核对，写入后保存重开核验全部新语义。
 - 要提取已保存模型的已显示尺寸公差时，使用 `scripts/sw_tolerance_extract.py`；它只读当前配置，结果不覆盖隐藏尺寸或其他配置，角度、装配和图纸读取仍需验证。
