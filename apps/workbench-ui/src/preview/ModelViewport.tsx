@@ -1,5 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
-import type { PreviewActions, PreviewSelection, PreviewStats } from "./previewTypes";
+import { collectFacePositions, findFaceInfo, resolveFaceId, surfaceLabel } from "./previewIdentity";
+import type { PreviewActions, PreviewIdentityMapping, PreviewSelection, PreviewStats } from "./previewTypes";
 import { extensionOf, hasWebGlSupport } from "./previewUtils";
 
 type StandardView = "iso" | "front" | "back" | "left" | "right" | "top" | "bottom";
@@ -7,6 +8,7 @@ type StandardView = "iso" | "front" | "back" | "left" | "right" | "top" | "botto
 type ModelViewportProps = {
   url: string;
   path?: string;
+  identity?: PreviewIdentityMapping | null;
   onPhase: (phase: string, message?: string) => void;
   onSelection: (selection: PreviewSelection | null) => void;
   onStats: (stats: PreviewStats) => void;
@@ -19,9 +21,10 @@ function boundsLabel(size: { x: number; y: number; z: number }) {
 }
 
 /** @brief Three.js 网格视口，采用按需渲染避免预览空转。 */
-export const ModelViewport = forwardRef<PreviewActions, ModelViewportProps>(function ModelViewport({ url, path, onPhase, onSelection, onStats, onProjection, onFailure }, ref) {
+export const ModelViewport = forwardRef<PreviewActions, ModelViewportProps>(function ModelViewport({ url, path, identity, onPhase, onSelection, onStats, onProjection, onFailure }, ref) {
   const hostRef = useRef<HTMLDivElement>(null);
   const actionsRef = useRef<PreviewActions | null>(null);
+  const identityRef = useRef<PreviewIdentityMapping | null>(null);
 
   useImperativeHandle(ref, () => ({
     zoom: (direction) => actionsRef.current?.zoom(direction),
@@ -33,6 +36,10 @@ export const ModelViewport = forwardRef<PreviewActions, ModelViewportProps>(func
   }), []);
 
   useEffect(() => {
+    identityRef.current = identity ?? null;
+  }, [identity]);
+
+  useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
     let disposed = false;
@@ -41,6 +48,7 @@ export const ModelViewport = forwardRef<PreviewActions, ModelViewportProps>(func
     let controls: import("three/examples/jsm/controls/OrbitControls.js").OrbitControls | undefined;
     let loadedObject: import("three").Object3D | undefined;
     let selectionHelper: import("three").BoxHelper | undefined;
+    let faceOverlay: import("three").Mesh | undefined;
     let cleanupMaterials: Array<() => void> = [];
     actionsRef.current = null;
     host.replaceChildren();
@@ -138,8 +146,17 @@ export const ModelViewport = forwardRef<PreviewActions, ModelViewportProps>(func
         controls?.target.set(0, 0, 0); controls?.update(); render();
       };
       const fit = () => setCameraPosition("iso");
-      const reset = () => { selectionHelper?.removeFromParent(); selectionHelper = undefined; onSelection(null); fit(); };
-      const clearSelection = () => { selectionHelper?.removeFromParent(); selectionHelper = undefined; onSelection(null); render(); };
+      const clearHighlight = () => {
+        selectionHelper?.removeFromParent(); selectionHelper = undefined;
+        if (faceOverlay) {
+          faceOverlay.removeFromParent();
+          faceOverlay.geometry.dispose();
+          (faceOverlay.material as import("three").Material).dispose();
+          faceOverlay = undefined;
+        }
+      };
+      const reset = () => { clearHighlight(); onSelection(null); fit(); };
+      const clearSelection = () => { clearHighlight(); onSelection(null); render(); };
       const updateOrthographic = () => {
         const aspect = host.clientWidth / Math.max(1, host.clientHeight);
         orthographic.left = -radius * 1.35 * aspect;
@@ -180,11 +197,37 @@ export const ModelViewport = forwardRef<PreviewActions, ModelViewportProps>(func
         const pointer = new THREE.Vector2(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
         const raycaster = new THREE.Raycaster();
         raycaster.setFromCamera(pointer, camera);
-        const hit = raycaster.intersectObjects([object], true)[0]?.object as import("three").Mesh | undefined;
-        selectionHelper?.removeFromParent();
+        const hit = raycaster.intersectObjects([object], true)[0];
+        clearHighlight();
         if (!hit) { onSelection(null); render(); return; }
-        selectionHelper = new THREE.BoxHelper(hit, 0xd66b1f); scene.add(selectionHelper);
-        onSelection({ id: hit.uuid, name: hit.name || "Mesh", type: "mesh" });
+        const mesh = hit.object as import("three").Mesh;
+        const geometry = mesh.geometry as import("three").BufferGeometry;
+        const faceId = resolveFaceId(geometry, hit.faceIndex);
+        const faceInfo = findFaceInfo(identityRef.current, faceId);
+        if (faceId != null) {
+          const positions = collectFacePositions(geometry, faceId);
+          if (positions.length) {
+            const overlayGeometry = new THREE.BufferGeometry();
+            overlayGeometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+            const overlay = new THREE.Mesh(overlayGeometry, new THREE.MeshBasicMaterial({
+              color: 0xd66b1f, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false,
+            }));
+            overlay.renderOrder = 10;
+            mesh.add(overlay);
+            faceOverlay = overlay;
+          }
+        } else {
+          selectionHelper = new THREE.BoxHelper(mesh, 0xd66b1f); scene.add(selectionHelper);
+        }
+        onSelection({
+          id: `${mesh.uuid}:${faceId ?? "mesh"}`,
+          name: faceInfo?.feature || mesh.name || "Mesh",
+          type: faceInfo ? `面 · ${surfaceLabel(faceInfo.surface)}` : "mesh",
+          faceId,
+          feature: faceInfo?.feature,
+          surface: faceInfo?.surface,
+          pid: faceInfo?.pid,
+        });
         render();
       });
       renderer.domElement.addEventListener("dblclick", () => actionsRef.current?.fit());
@@ -203,6 +246,12 @@ export const ModelViewport = forwardRef<PreviewActions, ModelViewportProps>(func
       resizeObserver?.disconnect();
       controls?.dispose();
       selectionHelper?.removeFromParent();
+      if (faceOverlay) {
+        faceOverlay.removeFromParent();
+        faceOverlay.geometry.dispose();
+        (faceOverlay.material as import("three").Material).dispose();
+        faceOverlay = undefined;
+      }
       loadedObject?.traverse((child) => {
         const mesh = child as import("three").Mesh;
         mesh.geometry?.dispose();

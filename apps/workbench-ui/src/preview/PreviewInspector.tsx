@@ -31,6 +31,9 @@ export function PreviewInspector({ artifactPath, manifest, stats, selection, lay
           <span>当前选择</span>
           <strong>{selection.name}</strong>
           <small>{selection.type}{selection.layer ? ` · ${selection.layer}` : ""}</small>
+          {selection.feature ? <small>特征: {selection.feature}</small> : null}
+          {selection.pid ? <small title={selection.pid}>持久 ID: {selection.pid.slice(0, 12)}…（{selection.pid.length / 2} 字节）</small> : null}
+          {selection.faceId != null ? <small>面索引: {selection.faceId}</small> : null}
         </div>
       ) : <div className="inspector-empty-mini">点击模型实体或 DXF 线条查看证据引用。</div>}
       {layers.length ? (

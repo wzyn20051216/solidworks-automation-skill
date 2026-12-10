@@ -7,7 +7,7 @@ import { PreviewEvidencePanel } from "./preview/PreviewEvidencePanel";
 import { PreviewInspector } from "./preview/PreviewInspector";
 import { PreviewStatus } from "./preview/PreviewStatus";
 import { PreviewToolbar } from "./preview/PreviewToolbar";
-import type { PreviewActions, PreviewLayer, PreviewManifest, PreviewMode, PreviewPhase, PreviewScene, PreviewSelection, PreviewStats } from "./preview/previewTypes";
+import type { PreviewActions, PreviewIdentityMapping, PreviewLayer, PreviewManifest, PreviewMode, PreviewPhase, PreviewScene, PreviewSelection, PreviewStats } from "./preview/previewTypes";
 import { fileName, mimeType, modeForPath, resolveSiblingPath } from "./preview/previewUtils";
 
 export type CadPreviewArtifact = {
@@ -15,6 +15,7 @@ export type CadPreviewArtifact = {
   kind?: string;
   exists?: boolean;
   previewManifest?: string;
+  identityMapping?: string;
   sourceArtifact?: string;
   sourceBackend?: string;
   fallback?: string;
@@ -29,8 +30,24 @@ type LoadedPreview = {
   mode: PreviewMode;
   manifest?: PreviewManifest | null;
   manifestPath?: string;
+  identity?: PreviewIdentityMapping | null;
   revoke?: () => void;
 };
+
+async function readIdentityMapping(path: string): Promise<PreviewIdentityMapping | null> {
+  try {
+    const parsed = JSON.parse(await readPreviewText(path)) as PreviewIdentityMapping;
+    return Array.isArray(parsed?.faces) && parsed.faces.length ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function siblingIdentityPath(glbPath: string, manifestPath?: string) {
+  if (!/\.glb$/i.test(glbPath)) return "";
+  const base = manifestPath && /\.json$/i.test(manifestPath) ? manifestPath : glbPath;
+  return resolveSiblingPath(base, `${glbPath.slice(0, -4).split(/[\\/]/).pop()}.mapping.json`);
+}
 
 function isLocalRuntime() {
   return "__TAURI_INTERNALS__" in window;
@@ -61,6 +78,7 @@ function manifestFromArtifact(artifact?: CadPreviewArtifact): PreviewManifest | 
     previewVersion: "1.0",
     sourceArtifact: artifact.sourceArtifact || artifact.path,
     previewArtifact: artifact.path,
+    identityMapping: artifact.identityMapping,
     fallbackImage: artifact.fallback,
     mode: artifact.isDemo ? "demo-showcase" : "delivery-preview",
     isDemo: artifact.isDemo,
@@ -137,12 +155,17 @@ export function CadPreview({ artifact }: { artifact?: CadPreviewArtifact }) {
           displayPath = resolveSiblingPath(sourcePath, manifest.fallbackImage);
           mode = modeForPath(displayPath);
         }
+        let identityData: PreviewIdentityMapping | null = null;
+        const explicitMapping = artifact?.identityMapping
+          || (manifest?.identityMapping ? resolveSiblingPath(artifact?.previewManifest || sourcePath, manifest.identityMapping) : "");
+        const mappingPath = explicitMapping || (isLocalRuntime() ? siblingIdentityPath(displayPath, artifact?.previewManifest) : "");
+        if (mappingPath) identityData = await readIdentityMapping(mappingPath);
         const loadedUrl = await readPreviewUrl(displayPath);
         if (disposed) {
           loadedUrl.revoke?.();
           return;
         }
-        setLoaded({ url: loadedUrl.url, path: displayPath, mode, manifest, manifestPath: sourcePath, revoke: loadedUrl.revoke });
+        setLoaded({ url: loadedUrl.url, path: displayPath, mode, manifest, manifestPath: sourcePath, identity: identityData, revoke: loadedUrl.revoke });
         setPreviewPhase(mode === "image" ? "可交互" : "正在解码", mode === "image" ? "图像回退预览已就绪" : fileName(displayPath));
       } catch (error) {
         if (!disposed) setPreviewPhase("预览失败", (error as Error).message);
@@ -216,7 +239,7 @@ export function CadPreview({ artifact }: { artifact?: CadPreviewArtifact }) {
         />
         <div className="cad-preview-stage">
           {loaded?.mode === "mesh" ? (
-            <ModelViewport ref={modelActionsRef} url={loaded.url} path={loaded.path} onPhase={setPreviewPhase} onSelection={setSelection} onStats={setStats} onProjection={setProjection} onFailure={handleModelFailure} />
+            <ModelViewport ref={modelActionsRef} url={loaded.url} path={loaded.path} identity={loaded.identity ?? null} onPhase={setPreviewPhase} onSelection={setSelection} onStats={setStats} onProjection={setProjection} onFailure={handleModelFailure} />
           ) : loaded?.mode === "dxf" ? (
             <DxfViewport ref={dxfActionsRef} url={loaded.url} visibleLayers={visibleLayers} onLayers={setLayers} onStats={setStats} onPhase={setPreviewPhase} onSelection={setSelection} />
           ) : loaded?.mode === "image" ? (
