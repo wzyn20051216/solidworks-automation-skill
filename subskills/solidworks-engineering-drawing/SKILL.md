@@ -50,3 +50,8 @@ metadata: { "openclaw": { "os": ["win32"], "requires": { "anyBins": ["python", "
 
 优先复用：`scripts/sw_connect.py`、`scripts/sw_session.py`、`scripts/sw_export.py`、
 `scripts/sw_review.py`、`scripts/sw_document_data.py` 和 `scripts/sw_capability_probe.py`。
+
+变更与身份工具（新增）：`scripts/sw_identity.py` 导出面 PID/曲面语义与逐面 GLB
+（应用预览点选）；`scripts/sw_change_guard.py` 建立模型+spec+交付物快照并做实体级
+变更影响分析；`scripts/drawing_diff.py` 对两版图纸结构做 Diff。画布直出的剖切线
+用 `lineMmLocal`、局部圆用 `centerMmLocal`（视图局部坐标，毫米）声明。

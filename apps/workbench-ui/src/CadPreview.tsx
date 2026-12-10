@@ -7,14 +7,18 @@ import { PreviewEvidencePanel } from "./preview/PreviewEvidencePanel";
 import { PreviewInspector } from "./preview/PreviewInspector";
 import { PreviewStatus } from "./preview/PreviewStatus";
 import { PreviewToolbar } from "./preview/PreviewToolbar";
-import type { PreviewActions, PreviewLayer, PreviewManifest, PreviewMode, PreviewPhase, PreviewScene, PreviewSelection, PreviewStats } from "./preview/previewTypes";
+import type { PreviewActions, PreviewChangeImpact, PreviewIdentityMapping, PreviewLayer, PreviewManifest, PreviewMode, PreviewPhase, PreviewScene, PreviewSelection, PreviewStats } from "./preview/previewTypes";
+import { sectionSpecFromLine } from "./preview/previewIdentity";
 import { fileName, mimeType, modeForPath, resolveSiblingPath } from "./preview/previewUtils";
+import type { SectionDrawResult } from "./preview/ModelViewport";
 
 export type CadPreviewArtifact = {
   path?: string;
   kind?: string;
   exists?: boolean;
   previewManifest?: string;
+  identityMapping?: string;
+  changeImpact?: string;
   sourceArtifact?: string;
   sourceBackend?: string;
   fallback?: string;
@@ -29,8 +33,25 @@ type LoadedPreview = {
   mode: PreviewMode;
   manifest?: PreviewManifest | null;
   manifestPath?: string;
+  identity?: PreviewIdentityMapping | null;
+  impact?: PreviewChangeImpact | null;
   revoke?: () => void;
 };
+
+async function readIdentityMapping(path: string): Promise<PreviewIdentityMapping | null> {
+  try {
+    const parsed = JSON.parse(await readPreviewText(path)) as PreviewIdentityMapping;
+    return Array.isArray(parsed?.faces) && parsed.faces.length ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function siblingIdentityPath(glbPath: string, manifestPath?: string) {
+  if (!/\.glb$/i.test(glbPath)) return "";
+  const base = manifestPath && /\.json$/i.test(manifestPath) ? manifestPath : glbPath;
+  return resolveSiblingPath(base, `${glbPath.slice(0, -4).split(/[\\/]/).pop()}.mapping.json`);
+}
 
 function isLocalRuntime() {
   return "__TAURI_INTERNALS__" in window;
@@ -61,6 +82,7 @@ function manifestFromArtifact(artifact?: CadPreviewArtifact): PreviewManifest | 
     previewVersion: "1.0",
     sourceArtifact: artifact.sourceArtifact || artifact.path,
     previewArtifact: artifact.path,
+    identityMapping: artifact.identityMapping,
     fallbackImage: artifact.fallback,
     mode: artifact.isDemo ? "demo-showcase" : "delivery-preview",
     isDemo: artifact.isDemo,
@@ -83,8 +105,19 @@ export function CadPreview({ artifact }: { artifact?: CadPreviewArtifact }) {
   const [layers, setLayers] = useState<PreviewLayer[]>([]);
   const [visibleLayers, setVisibleLayers] = useState<Set<string>>(new Set());
   const [projection, setProjection] = useState<"perspective" | "orthographic">("perspective");
+  const [sectionActive, setSectionActive] = useState(false);
+  const [sectionResult, setSectionResult] = useState<{ spec: ReturnType<typeof sectionSpecFromLine>; snappedStart: boolean; snappedEnd: boolean } | null>(null);
   const effectiveMode = loaded?.mode ?? modeForPath(artifact?.path);
   const ready = phase === "可交互";
+
+  const handleSectionLine = useCallback((result: SectionDrawResult) => {
+    setSectionResult({
+      spec: sectionSpecFromLine(result.startMm, result.endMm),
+      snappedStart: result.snappedStart,
+      snappedEnd: result.snappedEnd,
+    });
+    setSectionActive(false);
+  }, []);
 
   const setPreviewPhase = useCallback((next: string, detail = "") => {
     setPhase(next as PreviewPhase);
@@ -98,6 +131,8 @@ export function CadPreview({ artifact }: { artifact?: CadPreviewArtifact }) {
     setStats({});
     setLayers([]);
     setVisibleLayers(new Set());
+    setSectionActive(false);
+    setSectionResult(null);
     actionsRef.current = null;
     const sourcePath = artifact?.previewManifest || artifact?.path;
     if (!sourcePath || artifact?.exists === false) {
@@ -137,12 +172,21 @@ export function CadPreview({ artifact }: { artifact?: CadPreviewArtifact }) {
           displayPath = resolveSiblingPath(sourcePath, manifest.fallbackImage);
           mode = modeForPath(displayPath);
         }
+        let identityData: PreviewIdentityMapping | null = null;
+        const explicitMapping = artifact?.identityMapping
+          || (manifest?.identityMapping ? resolveSiblingPath(artifact?.previewManifest || sourcePath, manifest.identityMapping) : "");
+        const mappingPath = explicitMapping || (isLocalRuntime() ? siblingIdentityPath(displayPath, artifact?.previewManifest) : "");
+        if (mappingPath) identityData = await readIdentityMapping(mappingPath);
+        let impactData: PreviewChangeImpact | null = null;
+        if (artifact?.changeImpact) {
+          try { impactData = JSON.parse(await readPreviewText(artifact.changeImpact)) as PreviewChangeImpact; } catch { impactData = null; }
+        }
         const loadedUrl = await readPreviewUrl(displayPath);
         if (disposed) {
           loadedUrl.revoke?.();
           return;
         }
-        setLoaded({ url: loadedUrl.url, path: displayPath, mode, manifest, manifestPath: sourcePath, revoke: loadedUrl.revoke });
+        setLoaded({ url: loadedUrl.url, path: displayPath, mode, manifest, manifestPath: sourcePath, identity: identityData, impact: impactData, revoke: loadedUrl.revoke });
         setPreviewPhase(mode === "image" ? "可交互" : "正在解码", mode === "image" ? "图像回退预览已就绪" : fileName(displayPath));
       } catch (error) {
         if (!disposed) setPreviewPhase("预览失败", (error as Error).message);
@@ -216,7 +260,9 @@ export function CadPreview({ artifact }: { artifact?: CadPreviewArtifact }) {
         />
         <div className="cad-preview-stage">
           {loaded?.mode === "mesh" ? (
-            <ModelViewport ref={modelActionsRef} url={loaded.url} path={loaded.path} onPhase={setPreviewPhase} onSelection={setSelection} onStats={setStats} onProjection={setProjection} onFailure={handleModelFailure} />
+            <ModelViewport ref={modelActionsRef} url={loaded.url} path={loaded.path} identity={loaded.identity ?? null}
+              sectionActive={sectionActive} onSectionLine={handleSectionLine}
+              onPhase={setPreviewPhase} onSelection={setSelection} onStats={setStats} onProjection={setProjection} onFailure={handleModelFailure} />
           ) : loaded?.mode === "dxf" ? (
             <DxfViewport ref={dxfActionsRef} url={loaded.url} visibleLayers={visibleLayers} onLayers={setLayers} onStats={setStats} onPhase={setPreviewPhase} onSelection={setSelection} />
           ) : loaded?.mode === "image" ? (
@@ -228,7 +274,57 @@ export function CadPreview({ artifact }: { artifact?: CadPreviewArtifact }) {
         </div>
         <PreviewEvidencePanel manifest={manifest} selection={selection} />
       </div>
-      <PreviewToolbar ready={ready} mode={effectiveMode} projection={projection} actions={activeActions} />
+      {loaded?.impact?.status === "changed" ? (
+        <div style={{ display: "flex", gap: 16, alignItems: "flex-start", margin: "8px 0", padding: "10px 12px", background: "#fdf3f0", border: "1px solid #e3b3a6", borderRadius: 10 }}>
+          <div style={{ minWidth: 150 }}>
+            <strong style={{ fontSize: 12, color: "#a33b22" }}>变更影响 · 需复核</strong>
+            <div style={{ fontSize: 11, opacity: 0.75, marginTop: 4 }}>
+              {(loaded.impact.reasons ?? []).map((reason) => reason.message || reason.code).join("；") || "检测到模型变化"}
+            </div>
+            {loaded.impact.manualReviewRequired ? <div style={{ fontSize: 11, marginTop: 4, color: "#a33b22" }}>重新生成后必须逐项复核</div> : null}
+          </div>
+          <div style={{ flex: 1, display: "grid", gap: 4, fontSize: 12 }}>
+            {(loaded.impact.holes ?? []).map((hole) => (
+              <div key={hole.pid}>
+                孔 · {hole.feature || "未知特征"}: Ø{hole.beforeRadiusMm != null ? hole.beforeRadiusMm * 2 : "?"} → Ø{hole.afterRadiusMm != null ? hole.afterRadiusMm * 2 : "?"}
+                {hole.moved ? " · 位置变化" : ""}{hole.radiusChanged ? " · 直径变化" : ""}
+              </div>
+            ))}
+            {(loaded.impact.affectedViews ?? []).length ? (
+              <div style={{ opacity: 0.8 }}>受影响视图: {loaded.impact.affectedViews!.join("、")}</div>
+            ) : null}
+            {(loaded.impact.affectedOutputs ?? []).length ? (
+              <div style={{ opacity: 0.8 }}>待更新交付物: {loaded.impact.affectedOutputs!.map((item) => item.path?.split(/[\\/]/).pop()).filter(Boolean).join("、")}</div>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+      {sectionResult ? (
+        <div style={{ display: "flex", gap: 12, alignItems: "flex-start", margin: "8px 0", padding: "10px 12px", background: "#fff7ef", border: "1px solid #e8c9a8", borderRadius: 10 }}>
+          <div style={{ flex: 1 }}>
+            <strong style={{ fontSize: 12 }}>剖切线（视图局部坐标 mm）</strong>
+            <div style={{ fontFamily: "var(--mono, monospace)", fontSize: 12, marginTop: 4 }}>
+              [{sectionResult.spec.lineMmLocal.join(", ")}]{sectionResult.snappedStart || sectionResult.snappedEnd ? " · 已吸附孔心" : ""}
+            </div>
+            <div style={{ fontFamily: "var(--mono, monospace)", fontSize: 11, marginTop: 4, opacity: 0.75 }}>
+              {JSON.stringify({ sections: [sectionResult.spec] })}
+            </div>
+          </div>
+          <div style={{ display: "flex", gap: 6 }}>
+            <button type="button" onClick={() => {
+              const text = JSON.stringify({ sections: [sectionResult.spec] }, null, 2);
+              void navigator.clipboard?.writeText(text);
+            }}>复制片段</button>
+            <button type="button" onClick={() => setSectionResult(null)}>关闭</button>
+          </div>
+        </div>
+      ) : null}
+      <PreviewToolbar ready={ready} mode={effectiveMode} projection={projection} actions={activeActions}
+        section={{ active: sectionActive, onToggle: () => {
+          const next = !sectionActive;
+          setSectionActive(next);
+          if (next) activeActions?.setStandardView("front");
+        } }} />
     </section>
   );
 }

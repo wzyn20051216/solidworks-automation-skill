@@ -7,6 +7,7 @@ export type PreviewManifest = {
   sourceArtifact?: string;
   previewArtifact?: string;
   fallbackImage?: string;
+  identityMapping?: string;
   mode?: PreviewSourceMode;
   isDemo?: boolean;
   units?: string;
@@ -54,6 +55,45 @@ export type PreviewSelection = {
   type: string;
   layer?: string;
   evidenceRefs?: string[];
+  faceId?: number;
+  feature?: string;
+  surface?: string;
+  pid?: string;
+};
+
+export type PreviewIdentityFace = {
+  faceIndex: number;
+  pid: string;
+  feature: string;
+  surface: string;
+  surfaceParams?: number[] | null;
+  triangleCount: number;
+};
+
+export type PreviewIdentityMapping = {
+  schemaVersion?: string;
+  kind?: string;
+  unit?: string;
+  glb?: string;
+  faceCount?: number;
+  triangleCount?: number;
+  faces: PreviewIdentityFace[];
+};
+
+export type PreviewChangeImpact = {
+  schemaVersion?: string;
+  kind?: string;
+  status?: "changed" | "unchanged" | string;
+  reasons?: Array<{ code: string; severity?: string; message?: string }>;
+  holes?: Array<{
+    pid: string; feature?: string;
+    beforeRadiusMm?: number; afterRadiusMm?: number;
+    radiusChanged?: boolean; moved?: boolean;
+  }>;
+  featuresAffected?: string[];
+  affectedViews?: string[];
+  affectedOutputs?: Array<{ kind?: string; path?: string; reason?: string }>;
+  manualReviewRequired?: boolean;
 };
 
 export type PreviewStats = {
