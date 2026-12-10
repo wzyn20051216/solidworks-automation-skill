@@ -68,6 +68,7 @@
         "label": { "type": "string", "maxLength": 16 },
         "positionMm": { "$ref": "#/$defs/pointMm" },
         "lineMm": { "type": "array", "minItems": 4, "maxItems": 4, "items": { "type": "number" } },
+        "lineMmLocal": { "type": "array", "minItems": 4, "maxItems": 4, "items": { "type": "number" } },
         "flip": { "type": "boolean" },
         "notAligned": { "type": "boolean" }
       }
@@ -82,6 +83,7 @@
         "label": { "type": "string", "maxLength": 16 },
         "positionMm": { "$ref": "#/$defs/pointMm" },
         "centerMm": { "$ref": "#/$defs/pointMm" },
+        "centerMmLocal": { "$ref": "#/$defs/pointMm" },
         "radiusMm": { "type": "number", "exclusiveMinimum": 0 },
         "scale": {
           "oneOf": [

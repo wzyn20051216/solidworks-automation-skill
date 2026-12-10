@@ -2224,11 +2224,19 @@ def create_auxiliary_views(drawing_model, spec, layout, view_objects):
         origin_x = (base_box["left"] + base_box["right"]) * 0.5
         origin_y = (base_box["bottom"] + base_box["top"]) * 0.5
         if kind == "sections":
-            line_mm = row.get("lineMm")
-            if line_mm is None:
-                x_mm = (base_box["left"] + base_box["right"]) * 500.0
-                line_mm = [x_mm, (base_box["bottom"] - gap) * 1000.0, x_mm, (base_box["top"] + gap) * 1000.0]
-                derived["lineMm"] = "vertical_through_base_center"
+            local_line = row.get("lineMmLocal")
+            if local_line is not None:
+                # 画布直出的视图局部坐标（原点=视图中心），无需按基础视图中心换算
+                line_local = [float(value) / 1000.0 for value in local_line]
+                derived["lineMmLocal"] = "explicit_view_local"
+            else:
+                line_mm = row.get("lineMm")
+                if line_mm is None:
+                    x_mm = (base_box["left"] + base_box["right"]) * 500.0
+                    line_mm = [x_mm, (base_box["bottom"] - gap) * 1000.0, x_mm, (base_box["top"] + gap) * 1000.0]
+                    derived["lineMm"] = "vertical_through_base_center"
+                line_local = [float(line_mm[0]) / 1000.0 - origin_x, float(line_mm[1]) / 1000.0 - origin_y,
+                              float(line_mm[2]) / 1000.0 - origin_x, float(line_mm[3]) / 1000.0 - origin_y]
             size = (base_box["right"] - base_box["left"], base_box["top"] - base_box["bottom"])
             position_mm = row.get("positionMm")
             if position_mm is None:
@@ -2238,8 +2246,7 @@ def create_auxiliary_views(drawing_model, spec, layout, view_objects):
             view = create_section_view(
                 drawing_model,
                 base_name,
-                [float(line_mm[0]) / 1000.0 - origin_x, float(line_mm[1]) / 1000.0 - origin_y,
-                 float(line_mm[2]) / 1000.0 - origin_x, float(line_mm[3]) / 1000.0 - origin_y],
+                line_local,
                 position_m=[float(value) / 1000.0 for value in position_mm],
                 label=label,
                 flip=bool(row.get("flip")),
@@ -2250,10 +2257,16 @@ def create_auxiliary_views(drawing_model, spec, layout, view_objects):
             if radius_mm is None:
                 radius_mm = max(2.0, min(10.0, min(base_box["right"] - base_box["left"], base_box["top"] - base_box["bottom"]) * 1000.0 * 0.2))
                 derived["radiusMm"] = "auto_20_percent_of_base"
-            center_mm = row.get("centerMm")
-            if center_mm is None:
-                center_mm = [(base_box["left"] + base_box["right"]) * 500.0, (base_box["bottom"] + base_box["top"]) * 500.0]
-                derived["centerMm"] = "base_center"
+            local_center = row.get("centerMmLocal")
+            if local_center is not None:
+                center_local = [float(local_center[0]) / 1000.0, float(local_center[1]) / 1000.0]
+                derived["centerMmLocal"] = "explicit_view_local"
+            else:
+                center_mm = row.get("centerMm")
+                if center_mm is None:
+                    center_mm = [(base_box["left"] + base_box["right"]) * 500.0, (base_box["bottom"] + base_box["top"]) * 500.0]
+                    derived["centerMm"] = "base_center"
+                center_local = [float(center_mm[0]) / 1000.0 - origin_x, float(center_mm[1]) / 1000.0 - origin_y]
             numerator, denominator = _scale_value(row.get("scale", "2:1"))
             scale_factor = numerator / denominator
             size = (2.0 * float(radius_mm) / 1000.0 * scale_factor, 2.0 * float(radius_mm) / 1000.0 * scale_factor)
@@ -2265,7 +2278,7 @@ def create_auxiliary_views(drawing_model, spec, layout, view_objects):
             view = create_detail_view(
                 drawing_model,
                 base_name,
-                [float(center_mm[0]) / 1000.0 - origin_x, float(center_mm[1]) / 1000.0 - origin_y],
+                center_local,
                 float(radius_mm) / 1000.0,
                 position_m=[float(value) / 1000.0 for value in position_mm],
                 label=label,
@@ -2290,8 +2303,8 @@ def _validate_auxiliary_view_requests(views, standard_keys):
     issues = []
     seen = set()
     definitions = {
-        "sections": ({"id", "baseView", "label", "positionMm", "lineMm", "flip", "notAligned"}, "剖视"),
-        "details": ({"id", "baseView", "label", "positionMm", "centerMm", "radiusMm", "scale", "style", "showType"}, "局部视图"),
+        "sections": ({"id", "baseView", "label", "positionMm", "lineMm", "lineMmLocal", "flip", "notAligned"}, "剖视"),
+        "details": ({"id", "baseView", "label", "positionMm", "centerMm", "centerMmLocal", "radiusMm", "scale", "style", "showType"}, "局部视图"),
     }
     for kind, (fields, label) in definitions.items():
         rows = views.get(kind)

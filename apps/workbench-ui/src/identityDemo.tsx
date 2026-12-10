@@ -7,11 +7,12 @@ root.render(
   <div style={{ padding: 24, maxWidth: 1400, margin: "0 auto" }}>
     <CadPreview
       artifact={{
-        path: "/identity-demo/demo-plate.glb",
+        path: "/identity-demo/change-demo.glb",
         kind: "glb",
         exists: true,
-        identityMapping: "/identity-demo/demo-plate.mapping.json",
-        sourceArtifact: "demo/demo-plate.sldprt",
+        identityMapping: "/identity-demo/change-demo.mapping.json",
+        changeImpact: "/identity-demo/change-demo.impact.json",
+        sourceArtifact: "demo/change-demo.sldprt",
         sourceBackend: "sw_identity",
       }}
     />

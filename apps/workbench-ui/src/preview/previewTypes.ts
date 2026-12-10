@@ -80,6 +80,22 @@ export type PreviewIdentityMapping = {
   faces: PreviewIdentityFace[];
 };
 
+export type PreviewChangeImpact = {
+  schemaVersion?: string;
+  kind?: string;
+  status?: "changed" | "unchanged" | string;
+  reasons?: Array<{ code: string; severity?: string; message?: string }>;
+  holes?: Array<{
+    pid: string; feature?: string;
+    beforeRadiusMm?: number; afterRadiusMm?: number;
+    radiusChanged?: boolean; moved?: boolean;
+  }>;
+  featuresAffected?: string[];
+  affectedViews?: string[];
+  affectedOutputs?: Array<{ kind?: string; path?: string; reason?: string }>;
+  manualReviewRequired?: boolean;
+};
+
 export type PreviewStats = {
   entityCount?: number;
   layerCount?: number;

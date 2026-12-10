@@ -106,6 +106,25 @@ SW2026 真机确认的三条硬约束：
 并在结果 `auxiliaryViews[].derived` 中列出推导字段；显式值一律以毫米为单位并经过
 Schema 与能力预检双重校验。
 
+> **视图局部坐标直连（画布出品）**：应用内画布（`_FACEID` 身份 GLB）拖出的剖切线
+> 使用视图局部坐标（原点=视图中心），应以 `lineMmLocal`（4 元数组）声明剖视、
+> `centerMmLocal`（2 元数组）声明局部圆，工作流会跳过按基础视图中心的换算直接使用；
+> 结果 `derived` 标记 `explicit_view_local`。图纸毫米坐标仍用 `lineMm`/`centerMm`。
+> SW2026 真机已验证：画布剖切线 → `lineMmLocal` → 生成 `剖面视图 A-A`（Type=2）并导出 PDF。
+
+### 实体身份与变更守护
+
+- `scripts/sw_identity.py`：导出面持久引用 ID（PID）、特征/曲面语义与逐面 GLB
+  （`<stem>.glb` + `<stem>.mapping.json`），供应用预览点选与身份追溯。
+  真机契约：PID 在 `ForceRebuild3`、参数修改与保存重开后稳定；基线必须在最终路径
+  重开后的文档上采集（SaveAs 到新路径后需关闭重开）；网格 `GetTessTriangles(True)`
+  为米制。
+- `scripts/sw_change_guard.py`：为零件 + DrawingSpec + 交付物建立快照，按面 PID
+  对比新旧模型，输出受影响的孔/视图/交付物与原因（`HOLE_CHANGED`、`FACE_REMOVED`
+  等），全部标记人工复核。
+- `scripts/drawing_diff.py`：对两版 `inspect_drawing_structure` 结果做结构 Diff
+  （视图/尺寸/注释的增删改与位置变化），输出 JSON 与中文 Markdown 摘要。
+
 ### 设置视图比例
 
 ```python

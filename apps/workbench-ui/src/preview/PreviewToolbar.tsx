@@ -6,10 +6,11 @@ type PreviewToolbarProps = {
   mode: PreviewMode;
   projection: "perspective" | "orthographic";
   actions?: PreviewActions | null;
+  section?: { active: boolean; onToggle: () => void };
 };
 
 /** @brief CAD 视口的紧凑图标工具栏。 */
-export function PreviewToolbar({ ready, mode, projection, actions }: PreviewToolbarProps) {
+export function PreviewToolbar({ ready, mode, projection, actions, section }: PreviewToolbarProps) {
   const disabled = !ready || !actions;
   return (
     <div className="cad-preview-tools mechanical">
@@ -18,6 +19,10 @@ export function PreviewToolbar({ ready, mode, projection, actions }: PreviewTool
       <button type="button" title="适配视图 (F)" aria-label="适配视图" disabled={disabled} onClick={() => actions?.fit()}><ArrowsOut size={16} /></button>
       <button type="button" title="重置视图" aria-label="重置视图" disabled={disabled} onClick={() => actions?.reset()}><ArrowClockwise size={16} /></button>
       <button type="button" title="清除选择 (Esc)" aria-label="清除选择" disabled={disabled} onClick={() => actions?.clearSelection()}><X size={16} /></button>
+      {section && mode === "mesh" ? (
+        <button type="button" title="剖切标注：在前视图拖一条剖切线" aria-label="剖切标注" aria-pressed={section.active}
+          disabled={disabled} onClick={section.onToggle} style={section.active ? { outline: "2px solid #d66b1f" } : undefined}>剖切</button>
+      ) : null}
       <span className="view-cluster" aria-label="标准视图">
         {(["iso", "front", "right", "top"] as const).map((view) => (
           <button key={view} type="button" title={`${view} 视图`} disabled={disabled} onClick={() => actions?.setStandardView(view)}>{view === "iso" ? "ISO" : view === "front" ? "前" : view === "right" ? "右" : "俯"}</button>
