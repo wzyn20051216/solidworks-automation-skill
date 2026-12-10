@@ -124,6 +124,11 @@ Schema 与能力预检双重校验。
   等），全部标记人工复核。
 - `scripts/drawing_diff.py`：对两版 `inspect_drawing_structure` 结果做结构 Diff
   （视图/尺寸/注释的增删改与位置变化），输出 JSON 与中文 Markdown 摘要。
+- `scripts/drawing_pdf_diff.py`：PDF 视觉 Diff（PyMuPDF + Pillow），逐页栅格化、
+  区块差异与红 overlay/左右对照图，输出 `overlayImage`/`sideBySideImage` 供人工复核。
+- `scripts/sw_preview_bundle.py`：一次导出 `<stem>.glb` + `<stem>.mapping.json` +
+  `<stem>.preview.json`（`identityMapping` 预置），应用 CadPreview 可直接启用
+  面拾取、剖切工具与变更影响面板。
 
 ### 设置视图比例
 

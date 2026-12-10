@@ -135,6 +135,8 @@ export type ArtifactRecord = {
   sourceArtifact?: string;
   sourceBackend?: string;
   previewManifest?: string;
+  identityMapping?: string;
+  changeImpact?: string;
   fallback?: string;
   isDemo?: boolean;
   interactive?: boolean;
