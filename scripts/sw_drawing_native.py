@@ -36,7 +36,7 @@ def validate_dimensions(rows):
     from scripts.sw_gdt_copy import SCHEMA
     schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
     target_validator = Draft202012Validator({"$defs": schema["$defs"], "$ref": "#/$defs/target"})
-    fields = {"id", "kind", "view", "valueMm", "valueDegrees", "axis", "positionMm", "target", "targets", "prefix", "basic"}
+    fields = {"id", "kind", "view", "valueMm", "valueDegrees", "axis", "positionMm", "target", "targets", "prefix", "basic", "holeId"}
     for row in rows:
         if (not isinstance(row, dict) or set(row) - fields or not {"id", "kind", "view", "positionMm"} <= set(row)
                 or row["kind"] not in DIMENSION_TYPES or not orientation(row["view"]) or not _position(row["positionMm"])):
@@ -65,6 +65,8 @@ def validate_dimensions(rows):
             raise ValueError("尺寸前缀无效")
         if "basic" in row and not isinstance(row["basic"], bool):
             raise ValueError("basic 必须为布尔值")
+        if "holeId" in row and (not isinstance(row["holeId"], str) or not row["holeId"] or len(row["holeId"]) > 32):
+            raise ValueError("holeId 必须是非空字符串（最多 32 字符）")
 
 
 def validate_native_requests(spec):

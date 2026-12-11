@@ -61,6 +61,8 @@ def run(url: str, out_dir: Path) -> dict:
 
         body = page.locator("body").inner_text()
         report["steps"]["impactPanel"] = "变更影响 · 需复核" in body
+        page.get_by_role("button", name="重新生成受影响项").click()
+        report["steps"]["regenerateDispatch"] = bool(page.evaluate("window.__regenClicked"))
 
         page.get_by_title("front 视图").click()
         page.get_by_label("放大预览").click()
