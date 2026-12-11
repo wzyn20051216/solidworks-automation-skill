@@ -53,6 +53,13 @@ def test_view_add_remove_and_modify():
     assert set(impact["affectedViews"]) == {"剖面视图 A-A", "局部视图 B (2 : 1)", "工程图视图1"}
 
 
+def test_scale_list_and_tuple_with_same_values_are_equal():
+    before = {"views": [{"name": "v", "type": 7, "scale": [2.0, 1.0], "box": box()}], "dimensions": [], "notes": []}
+    after = {"views": [{"name": "v", "type": 7, "scale": (2.0, 1.0), "box": box()}], "dimensions": [], "notes": []}
+    impact = drawing_diff.diff_structures(before, after)
+    assert impact["status"] == "unchanged"
+
+
 def test_dimension_value_change_and_box_tolerance():
     after = structure()
     after["dimensions"][0]["value_mm"] = 125.0
@@ -63,6 +70,37 @@ def test_dimension_value_change_and_box_tolerance():
     fields = {field["field"] for field in impact["changes"][0]["detail"]["fields"]}
     assert fields == {"value_mm"}
     assert impact["affectedViews"] == ["工程图视图1"]
+
+
+def test_renamed_dimension_with_same_signature_is_modification():
+    before = {"views": [], "dimensions": [
+        {"name": "D1@草图1@drawing7@工程图视图2", "view": "工程图视图2", "value_mm": 12.0, "kind": 11, "box": box()},
+    ]}
+    after = {"views": [], "dimensions": [
+        {"name": "D1@草图1@drawing9@工程图视图2", "view": "工程图视图2", "value_mm": 12.0, "kind": 11, "box": box()},
+    ]}
+    impact = drawing_diff.diff_structures(before, after)
+    assert impact["status"] == "changed"
+    assert impact["counts"] == {"dimension_modified": 1}
+    fields = impact["changes"][0]["detail"]["fields"]
+    assert fields[0]["field"] == "name"
+    assert fields[0]["before"].startswith("D1@草图1@drawing7")
+    assert impact["affectedViews"] == ["工程图视图2"]
+
+
+def test_renamed_dimension_with_changed_value_pairs_by_view_and_type():
+    before = {"views": [], "dimensions": [
+        {"name": "D1@草图1@drawing7@工程图视图2", "view": "工程图视图2", "value_mm": 12.0, "kind": 11, "box": box()},
+    ]}
+    after = {"views": [], "dimensions": [
+        {"name": "D1@草图1@drawing9@工程图视图2", "view": "工程图视图2", "value_mm": 16.0, "kind": 11, "box": box()},
+    ]}
+    impact = drawing_diff.diff_structures(before, after)
+    assert impact["status"] == "changed"
+    assert impact["counts"] == {"dimension_modified": 1}
+    fields = {field["field"]: field for field in impact["changes"][0]["detail"]["fields"]}
+    assert set(fields) == {"name", "value_mm"}
+    assert fields["value_mm"] == {"field": "value_mm", "before": 12.0, "after": 16.0}
 
 
 def test_dimension_added_and_removed():

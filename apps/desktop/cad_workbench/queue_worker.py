@@ -36,6 +36,7 @@ from .agent_contracts import (
 from .agent_providers import AgentProvider, build_provider_command, parse_provider_result, resolve_provider
 from .artifact_ledger import DELIVERY_FILE_EXTENSIONS, sha256_file, write_artifact_ledger
 from .core import CN_TZ, now_iso
+from .identity_preview import enrich_artifacts_with_identity
 from .engineering_orchestrator import (
     build_engineering_plan,
     engineering_plan_from_dict,
@@ -1089,6 +1090,11 @@ def run_agent_job(
     risks = structured.get("risks") if isinstance(structured.get("risks"), list) else []
     if rejected_artifacts:
         risks = [*risks, "已拒绝工作区、输出目录或输入文件目录之外的交付路径: " + "；".join(rejected_artifacts)]
+    identity_preview = enrich_artifacts_with_identity(artifacts)
+    if identity_preview.get("artifacts"):
+        artifacts.extend(identity_preview["artifacts"])
+    if identity_preview.get("risks"):
+        risks = [*risks, *identity_preview["risks"]]
 
     return {
         "mode": "codex" if legacy_codex else "agent",
@@ -1101,6 +1107,7 @@ def run_agent_job(
         "outputPath": str(output_path),
         "outputs": artifacts,
         "artifacts": artifacts,
+        "previewManifest": identity_preview.get("manifest") or None,
         "verification": structured.get("verification") if isinstance(structured.get("verification"), list) else [],
         "risks": risks,
         "nextSteps": structured.get("nextSteps") if isinstance(structured.get("nextSteps"), list) else [],
@@ -1406,6 +1413,8 @@ def process_job(
             for evidence_key in ("drawingEvidence", "bomEvidence", "dfmEvidence", "reviewFindings", "artifactRelations"):
                 if evidence_key in result:
                     job[evidence_key] = result[evidence_key]
+            if result.get("previewManifest"):
+                job["previewManifest"] = result["previewManifest"]
         ledger = write_artifact_ledger(path.parent, job, result)
         job["artifactLedgerPath"] = ledger["ledgerPath"]
         job["artifacts"] = ledger["artifacts"]

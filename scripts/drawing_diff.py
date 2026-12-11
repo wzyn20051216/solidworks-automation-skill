@@ -32,6 +32,15 @@ def _box_moved(before: Mapping[str, Any] | None, after: Mapping[str, Any] | None
     return abs(a[0] - b[0]) > tolerance_mm or abs(a[1] - b[1]) > tolerance_mm
 
 
+def _same_scale(before: Any, after: Any) -> bool:
+    try:
+        left = [round(float(value), 9) for value in (before or [])]
+        right = [round(float(value), 9) for value in (after or [])]
+    except (TypeError, ValueError):
+        return before == after
+    return left == right
+
+
 def _index(items: Iterable[Mapping[str, Any]], key_fn) -> dict[str, Mapping[str, Any]]:
     result: dict[str, Mapping[str, Any]] = {}
     for item in items or []:
@@ -66,7 +75,7 @@ def diff_structures(
             fields.append({"field": "type", "before": old.get("type"), "after": new.get("type")})
         if old.get("orientation") != new.get("orientation"):
             fields.append({"field": "orientation", "before": old.get("orientation"), "after": new.get("orientation")})
-        if old.get("scale") != new.get("scale"):
+        if not _same_scale(old.get("scale"), new.get("scale")):
             fields.append({"field": "scale", "before": old.get("scale"), "after": new.get("scale")})
         if _box_moved(old.get("box"), new.get("box"), position_tolerance_mm):
             fields.append({"field": "box", "before": old.get("box"), "after": new.get("box")})
@@ -81,10 +90,61 @@ def diff_structures(
 
     before_dims = _index(before.get("dimensions"), dimension_key)
     after_dims = _index(after.get("dimensions"), dimension_key)
-    for key in sorted(set(after_dims) - set(before_dims)):
+    added_keys = set(after_dims) - set(before_dims)
+    removed_keys = set(before_dims) - set(after_dims)
+
+    def dimension_signature(dim: Mapping[str, Any]):
+        return (
+            dim.get("view"),
+            round(float(dim.get("value_mm") or 0.0), 6),
+            round(float(dim.get("value_degrees") or 0.0), 6),
+            dim.get("type", dim.get("kind")),
+        )
+
+    # SolidWorks 尺寸名可能随视图会话变化；同视图+同值+同类型视为改名而非增删。
+    for removed in sorted(removed_keys):
+        signature = dimension_signature(before_dims[removed])
+        match = next((added for added in sorted(added_keys) if dimension_signature(after_dims[added]) == signature), None)
+        if match:
+            added_keys.discard(match)
+            removed_keys.discard(removed)
+            changes.append({"kind": "dimension_modified", "id": match,
+                            "detail": {"view": after_dims[match].get("view"),
+                                       "fields": [{"field": "name", "before": removed, "after": match}]}})
+    # 回退：同一视图同一类型若各只剩一个，视为同一尺寸的改名+改值。
+    def view_type_bucket(dim: Mapping[str, Any]):
+        return (dim.get("view"), dim.get("type", dim.get("kind")))
+
+    removed_buckets: dict[Any, list[str]] = {}
+    added_buckets: dict[Any, list[str]] = {}
+    for key in removed_keys:
+        removed_buckets.setdefault(view_type_bucket(before_dims[key]), []).append(key)
+    for key in added_keys:
+        added_buckets.setdefault(view_type_bucket(after_dims[key]), []).append(key)
+    def dimension_tag(dim: Mapping[str, Any]) -> str:
+        return str(dim.get("name") or "").split("@", 1)[0]
+
+    for bucket, removed_list in removed_buckets.items():
+        added_list = added_buckets.get(bucket) or []
+        if len(removed_list) == 1 and len(added_list) == 1:
+            removed, added = removed_list[0], added_list[0]
+            old, new = before_dims[removed], after_dims[added]
+            tag = dimension_tag(old)
+            # 只对同名前缀（如 D1@… → D1@…）做改名配对，避免把无关增删合并。
+            if not tag or tag != dimension_tag(new):
+                continue
+            fields = [{"field": "name", "before": removed, "after": added}]
+            for field in ("value_mm", "value_degrees"):
+                if old.get(field) != new.get(field):
+                    fields.append({"field": field, "before": old.get(field), "after": new.get(field)})
+            changes.append({"kind": "dimension_modified", "id": added,
+                            "detail": {"view": new.get("view"), "fields": fields}})
+            removed_keys.discard(removed)
+            added_keys.discard(added)
+    for key in sorted(added_keys):
         dim = after_dims[key]
         changes.append({"kind": "dimension_added", "id": key, "detail": {"view": dim.get("view"), "value_mm": dim.get("value_mm")}})
-    for key in sorted(set(before_dims) - set(after_dims)):
+    for key in sorted(removed_keys):
         dim = before_dims[key]
         changes.append({"kind": "dimension_removed", "id": key, "detail": {"view": dim.get("view"), "value_mm": dim.get("value_mm")}})
     for key in sorted(set(before_dims) & set(after_dims)):

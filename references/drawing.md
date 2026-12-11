@@ -128,7 +128,11 @@ Schema 与能力预检双重校验。
   区块差异与红 overlay/左右对照图，输出 `overlayImage`/`sideBySideImage` 供人工复核。
 - `scripts/sw_preview_bundle.py`：一次导出 `<stem>.glb` + `<stem>.mapping.json` +
   `<stem>.preview.json`（`identityMapping` 预置），应用 CadPreview 可直接启用
-  面拾取、剖切工具与变更影响面板。
+  面拾取、剖切工具与变更影响面板。应用执行器会在 SolidWorks 已运行且存在
+  `.sldprt` 产物时自动调用（`CAD_STUDIO_IDENTITY_PREVIEW=0` 可关闭；失败只记风险）。
+- `scripts/sw_regen_guard.py`：变更闭环——快照对比 →（仅模型变化时）重生成图纸 →
+  结构 Diff + PDF Diff → 生成 `*.review.json` 逐项复核包与 `*.snapshot.next.json`
+  新基线。复核包不会自动通过 Reviewer Gate，必须人工确认后才能交付。
 
 ### 设置视图比例
 
