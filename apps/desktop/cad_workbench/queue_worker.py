@@ -35,8 +35,9 @@ from .agent_contracts import (
 )
 from .agent_providers import AgentProvider, build_provider_command, parse_provider_result, resolve_provider
 from .artifact_ledger import DELIVERY_FILE_EXTENSIONS, sha256_file, write_artifact_ledger
+from .change_snapshot import enrich_artifacts_with_snapshot
 from .core import CN_TZ, now_iso
-from .identity_preview import enrich_artifacts_with_identity
+from .identity_preview import enrich_artifacts_with_identity, identity_preview_options
 from .engineering_orchestrator import (
     build_engineering_plan,
     engineering_plan_from_dict,
@@ -1090,11 +1091,22 @@ def run_agent_job(
     risks = structured.get("risks") if isinstance(structured.get("risks"), list) else []
     if rejected_artifacts:
         risks = [*risks, "已拒绝工作区、输出目录或输入文件目录之外的交付路径: " + "；".join(rejected_artifacts)]
-    identity_preview = enrich_artifacts_with_identity(artifacts)
+    identity_options = identity_preview_options(ui_config)
+    identity_preview = enrich_artifacts_with_identity(
+        artifacts, disabled=identity_options["disabled"], max_parts=identity_options["max_parts"],
+    )
     if identity_preview.get("artifacts"):
         artifacts.extend(identity_preview["artifacts"])
     if identity_preview.get("risks"):
         risks = [*risks, *identity_preview["risks"]]
+    snapshot_toggle = ui_config.get("changeSnapshot") if isinstance(ui_config, dict) else None
+    change_snapshot = enrich_artifacts_with_snapshot(
+        artifacts, disabled=snapshot_toggle if isinstance(snapshot_toggle, bool) else None,
+    )
+    if change_snapshot.get("artifacts"):
+        artifacts.extend(change_snapshot["artifacts"])
+    if change_snapshot.get("risks"):
+        risks = [*risks, *change_snapshot["risks"]]
 
     return {
         "mode": "codex" if legacy_codex else "agent",
@@ -1108,6 +1120,7 @@ def run_agent_job(
         "outputs": artifacts,
         "artifacts": artifacts,
         "previewManifest": identity_preview.get("manifest") or None,
+        "changeSnapshot": change_snapshot.get("snapshot") or None,
         "verification": structured.get("verification") if isinstance(structured.get("verification"), list) else [],
         "risks": risks,
         "nextSteps": structured.get("nextSteps") if isinstance(structured.get("nextSteps"), list) else [],

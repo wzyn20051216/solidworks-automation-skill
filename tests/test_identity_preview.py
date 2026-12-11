@@ -7,6 +7,7 @@ sys.path.insert(0, str(ROOT))
 
 from apps.desktop.cad_workbench.identity_preview import (  # noqa: E402
     enrich_artifacts_with_identity,
+    identity_preview_options,
     select_identity_candidates,
     solidworks_active,
 )
@@ -29,7 +30,7 @@ def fake_exporter_ok(part, out_dir: Path, stem: str):
             "faceCount": 8, "triangleCount": 212}
 
 
-def test_selects_only_existing_part_artifacts(tmp_path):
+def test_selects_existing_native_artifacts_without_duplicates(tmp_path):
     part = make_part(tmp_path)
     missing = tmp_path / "missing.sldprt"
     assembly = tmp_path / "asm.sldasm"
@@ -41,7 +42,7 @@ def test_selects_only_existing_part_artifacts(tmp_path):
         {"kind": "sldasm", "path": str(assembly)},
         {"kind": "pdf", "path": str(tmp_path / "a.pdf")},
     ]
-    assert select_identity_candidates(artifacts) == [part]
+    assert select_identity_candidates(artifacts) == [part, assembly]
 
 
 def test_disabled_returns_skipped(tmp_path):
@@ -102,3 +103,11 @@ def test_max_parts_limits_exports(tmp_path):
 
 def test_solidworks_active_returns_bool():
     assert isinstance(solidworks_active(), bool)
+
+
+def test_identity_preview_options_from_ui_config():
+    assert identity_preview_options(None) == {"disabled": None, "max_parts": 1}
+    assert identity_preview_options({}) == {"disabled": None, "max_parts": 1}
+    assert identity_preview_options({"identityPreview": False}) == {"disabled": True, "max_parts": 1}
+    assert identity_preview_options({"identityPreview": True, "identityPreviewMaxParts": 3}) == {"disabled": False, "max_parts": 3}
+    assert identity_preview_options({"identityPreviewMaxParts": 0}) == {"disabled": None, "max_parts": 1}

@@ -134,6 +134,41 @@ def test_drawing_view_index_extracts_standard_and_auxiliary():
     assert index["details"][0]["baseView"] == "top"
 
 
+def test_renamed_model_uses_signature_matching_without_flood(tmp_path):
+    before_identity = base_identity()
+    before = guard.build_snapshot(before_identity, model_path=tmp_path / "old-name.sldprt")
+    renamed = identity([
+        face("q1", "凸台-拉伸1", "plane"),
+        face("q2", "凸台-拉伸1", "plane"),
+        cylinder("qh1", "凸台-拉伸1", [-30, 15, -6], 4),
+        cylinder("qh2", "凸台-拉伸1", [30, -10, -6], 2),
+    ])
+    impact = guard.compare_snapshots(before, renamed, model_path=tmp_path / "new-name.sldprt")
+    assert impact["status"] == "changed"
+    assert impact["modelPathChanged"] is True
+    codes = {reason["code"] for reason in impact["reasons"]}
+    assert "MODEL_PATH_CHANGED" in codes
+    assert impact["faces"]["added"] == []
+    assert impact["faces"]["removed"] == []
+    assert impact["holes"] == []
+
+
+def test_renamed_model_still_detects_radius_change(tmp_path):
+    before = guard.build_snapshot(base_identity(), model_path=tmp_path / "old.sldprt")
+    renamed = identity([
+        face("q1", "凸台-拉伸1", "plane"),
+        face("q2", "凸台-拉伸1", "plane"),
+        cylinder("qh1", "凸台-拉伸1", [-30, 15, -6], 5),
+        cylinder("qh2", "凸台-拉伸1", [30, -10, -6], 2),
+    ])
+    impact = guard.compare_snapshots(before, renamed, model_path=tmp_path / "new.sldprt")
+    assert len(impact["holes"]) == 1
+    assert impact["holes"][0]["radiusChanged"] is True
+    assert impact["holes"][0]["beforeRadiusMm"] == pytest.approx(4)
+    assert impact["holes"][0]["afterRadiusMm"] == pytest.approx(5)
+    assert impact["faces"]["added"] == [] and impact["faces"]["removed"] == []
+
+
 def test_snapshot_rejects_empty_identity():
     with pytest.raises(guard.ChangeSnapshotError):
         guard.build_snapshot({"faces": []})

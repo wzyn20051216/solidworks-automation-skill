@@ -85,6 +85,22 @@ export function snapToHoles(point: SectionPointMm, holes: HoleAnchor[], toleranc
   return { xMm: best.centerMm[0], yMm: best.centerMm[1], snapped: true };
 }
 
+/** @brief 生成可并入 DrawingSpec 的局部放大声明（centerMmLocal = 视图局部坐标，毫米）。 */
+export function detailSpecFromCircle(
+  center: SectionPointMm,
+  radiusMm: number,
+  options: { id?: string; label?: string; baseView?: string; scale?: string } = {},
+) {
+  return {
+    id: options.id ?? "D1",
+    baseView: options.baseView ?? "front",
+    label: options.label ?? "B",
+    centerMmLocal: [Number(center.xMm.toFixed(3)), Number(center.yMm.toFixed(3))],
+    radiusMm: Number(Math.max(1, radiusMm).toFixed(3)),
+    scale: options.scale ?? "2:1",
+  };
+}
+
 /** @brief 生成可并入 DrawingSpec 的剖视声明（lineMmLocal = 视图局部坐标，毫米）。 */
 export function sectionSpecFromLine(start: SectionPointMm, end: SectionPointMm, options: { id?: string; label?: string; baseView?: string } = {}) {
   return {

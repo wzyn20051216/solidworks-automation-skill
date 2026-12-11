@@ -66,6 +66,13 @@ def build_review_package(
             items.append({"type": "pdf_page", "page": page.get("page"), "regions": len(page.get("regions") or []),
                           "overlayImage": page.get("overlayImage"),
                           "message": "版面像素变化，对照 overlay/左右图复核"})
+        text_changes = page.get("textChanges") or {}
+        for line in text_changes.get("added") or []:
+            items.append({"type": "pdf_text", "page": page.get("page"), "change": "added", "text": line,
+                          "message": "图纸文字新增，复核标注/标题栏"})
+        for line in text_changes.get("removed") or []:
+            items.append({"type": "pdf_text", "page": page.get("page"), "change": "removed", "text": line,
+                          "message": "图纸文字删除，复核标注/标题栏"})
     markdown = ""
     if structure_diff:
         markdown = summarize_markdown(structure_diff)

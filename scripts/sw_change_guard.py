@@ -144,6 +144,54 @@ def build_snapshot(
     }
 
 
+def _center_distance(a: Mapping[str, Any], b: Mapping[str, Any]) -> float:
+    ca, cb = _face_params(a), _face_params(b)
+    if not ca or not cb:
+        return 0.0
+    return sum((ca[index] - cb[index]) ** 2 for index in range(min(len(ca), len(cb)))) ** 0.5
+
+
+def _match_faces_by_signature(old_faces: list[dict[str, Any]], new_faces: list[dict[str, Any]]):
+    """@brief 路径变化时的几何签名匹配：按特征+曲面分桶，桶内按最近距离配对。"""
+    buckets: dict[tuple[str, str], tuple[list, list]] = {}
+    for face in old_faces:
+        buckets.setdefault((face.get("feature", ""), face.get("surface", "unknown")), ([], []))[0].append(face)
+    for face in new_faces:
+        buckets.setdefault((face.get("feature", ""), face.get("surface", "unknown")), ([], []))[1].append(face)
+    matched, added, removed = [], [], []
+    for _, (olds, news) in buckets.items():
+        olds = list(olds)
+        news = list(news)
+        while olds and news:
+            old_face = olds.pop(0)
+            best_index = min(range(len(news)), key=lambda index: _center_distance(old_face, news[index]))
+            matched.append((old_face, news.pop(best_index)))
+        removed.extend(olds)
+        added.extend(news)
+    return added, removed, matched
+
+
+def _match_holes_by_feature(old_holes: dict[str, dict], new_holes: dict[str, dict]):
+    """@brief 路径变化时的孔配对：同特征内按最近孔心匹配。"""
+    old_by_feature: dict[str, list[dict]] = {}
+    new_by_feature: dict[str, list[dict]] = {}
+    for hole in old_holes.values():
+        old_by_feature.setdefault(hole.get("feature", ""), []).append(hole)
+    for hole in new_holes.values():
+        new_by_feature.setdefault(hole.get("feature", ""), []).append(hole)
+    pairs = []
+    for feature, olds in old_by_feature.items():
+        news = list(new_by_feature.get(feature, []))
+        for old_hole in olds:
+            if not news:
+                break
+            best_index = min(range(len(news)), key=lambda index: sum(
+                (old_hole["centerMm"][axis] - news[index]["centerMm"][axis]) ** 2 for axis in range(3)
+            ) ** 0.5)
+            pairs.append((old_hole, news.pop(best_index)))
+    return pairs
+
+
 def _params_changed(before: list[float] | None, after: list[float] | None) -> bool:
     if before is None and after is None:
         return False
@@ -167,25 +215,49 @@ def compare_snapshots(
     spec: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """@brief 对比快照与当前模型身份，输出受影响孔/视图/交付物与原因。"""
-    old_faces = _index_faces(before.get("model", {}).get("identity", {}))
+    old_identity = before.get("model", {}).get("identity", {})
+    old_faces = _index_faces(old_identity)
     new_faces = _index_faces(identity)
-    added_pids = sorted(set(new_faces) - set(old_faces))
-    removed_pids = sorted(set(old_faces) - set(new_faces))
-    changed = []
-    for pid in sorted(set(old_faces) & set(new_faces)):
-        old_face, new_face = old_faces[pid], new_faces[pid]
-        if old_face.get("surface") != new_face.get("surface") or _params_changed(_face_params(old_face), _face_params(new_face)):
-            changed.append((old_face, new_face))
 
-    old_holes, new_holes = _holes(before.get("model", {}).get("identity", {})), _holes(identity)
+    old_model_path = str(before.get("model", {}).get("path") or "")
+    new_model_path = str(model_path or "")
+    path_changed = False
+    if old_model_path and new_model_path:
+        try:
+            path_changed = Path(old_model_path).resolve() != Path(new_model_path).resolve()
+        except OSError:
+            path_changed = old_model_path != new_model_path
+
+    # 路径变化时 PID 全部失效（PID 含文件身份），改用几何签名匹配避免全量增删误报。
+    if path_changed:
+        matched_added, matched_removed, face_pairs = _match_faces_by_signature(
+            list(old_faces.values()), list(new_faces.values())
+        )
+        added_faces = matched_added
+        removed_faces = matched_removed
+    else:
+        added_faces = [new_faces[pid] for pid in sorted(set(new_faces) - set(old_faces))]
+        removed_faces = [old_faces[pid] for pid in sorted(set(old_faces) - set(new_faces))]
+        face_pairs = [(old_faces[pid], new_faces[pid]) for pid in sorted(set(old_faces) & set(new_faces))]
+    changed = [
+        (old_face, new_face)
+        for old_face, new_face in face_pairs
+        if old_face.get("surface") != new_face.get("surface")
+        or _params_changed(_face_params(old_face), _face_params(new_face))
+    ]
+
+    old_holes, new_holes = _holes(old_identity), _holes(identity)
+    if path_changed:
+        hole_pairs = _match_holes_by_feature(old_holes, new_holes)
+    else:
+        hole_pairs = [(old_holes[pid], new_holes[pid]) for pid in sorted(set(old_holes) & set(new_holes))]
     hole_changes = []
-    for pid in sorted(set(old_holes) & set(new_holes)):
-        old_hole, new_hole = old_holes[pid], new_holes[pid]
+    for old_hole, new_hole in hole_pairs:
         radius_changed = abs(old_hole["radiusMm"] - new_hole["radiusMm"]) > 1e-6
         moved = any(abs(a - b) > 1e-3 for a, b in zip(old_hole["centerMm"], new_hole["centerMm"]))
         if radius_changed or moved:
             hole_changes.append({
-                "pid": pid,
+                "pid": new_hole["pid"],
                 "feature": new_hole["feature"],
                 "beforeRadiusMm": old_hole["radiusMm"],
                 "afterRadiusMm": new_hole["radiusMm"],
@@ -205,20 +277,23 @@ def compare_snapshots(
     model_sha_changed = bool(model_sha_old and model_sha_new and model_sha_old != model_sha_new)
 
     features = sorted({
-        *(new_faces[pid].get("feature", "") for pid in added_pids),
-        *(old_faces[pid].get("feature", "") for pid in removed_pids),
+        *(face.get("feature", "") for face in added_faces),
+        *(face.get("feature", "") for face in removed_faces),
         *(new_face.get("feature", "") for _, new_face in changed),
         *(hole["feature"] for hole in hole_changes),
     } - {""})
 
-    model_changed = bool(added_pids or removed_pids or changed or hole_changes)
+    model_changed = bool(added_faces or removed_faces or changed or hole_changes or path_changed)
     reasons = []
+    if path_changed:
+        reasons.append({"code": "MODEL_PATH_CHANGED", "severity": "review",
+                        "message": "模型路径已变化，持久 ID 失效，已按几何签名匹配；请确认后重建快照基线"})
     if model_sha_changed:
         reasons.append({"code": "MODEL_FILE_CHANGED", "severity": "review", "message": "模型文件哈希已变化"})
-    if added_pids:
-        reasons.append({"code": "FACE_ADDED", "severity": "review", "message": f"新增 {len(added_pids)} 个面"})
-    if removed_pids:
-        reasons.append({"code": "FACE_REMOVED", "severity": "blocking", "message": f"删除 {len(removed_pids)} 个面，引用这些面的标注可能失效"})
+    if added_faces:
+        reasons.append({"code": "FACE_ADDED", "severity": "review", "message": f"新增 {len(added_faces)} 个面"})
+    if removed_faces:
+        reasons.append({"code": "FACE_REMOVED", "severity": "blocking", "message": f"删除 {len(removed_faces)} 个面，引用这些面的标注可能失效"})
     if hole_changes:
         reasons.append({"code": "HOLE_CHANGED", "severity": "review", "message": f"{len(hole_changes)} 个孔的位置或半径变化"})
     if changed and not hole_changes:
@@ -246,10 +321,11 @@ def compare_snapshots(
         "kind": "cad-change-impact",
         "status": "changed" if (model_changed or spec_changed) else "unchanged",
         "modelShaChanged": model_sha_changed,
+        "modelPathChanged": path_changed,
         "specShaChanged": spec_changed,
         "faces": {
-            "added": [{"pid": pid, "feature": new_faces[pid].get("feature", ""), "surface": new_faces[pid].get("surface", "")} for pid in added_pids],
-            "removed": [{"pid": pid, "feature": old_faces[pid].get("feature", ""), "surface": old_faces[pid].get("surface", "")} for pid in removed_pids],
+            "added": [{"pid": face.get("pid", ""), "feature": face.get("feature", ""), "surface": face.get("surface", "")} for face in added_faces],
+            "removed": [{"pid": face.get("pid", ""), "feature": face.get("feature", ""), "surface": face.get("surface", "")} for face in removed_faces],
             "changed": [
                 {
                     "pid": new_face["pid"],

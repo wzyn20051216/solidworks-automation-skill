@@ -84,27 +84,90 @@ def _face_triangles(face: Any) -> list[float]:
     return [float(item) / 1000.0 for item in value]
 
 
-def _iter_faces(model: Any) -> Iterable[Any]:
-    bodies = get_com_member(model, "GetBodies2", 0, True) or []
-    for body in bodies:
-        face = get_com_member(body, "GetFirstFace")
-        while face is not None:
-            yield face
-            face = get_com_member(face, "GetNextFace")
+def _component_matrix(component: Any) -> list[float] | None:
+    """@brief 组件变换矩阵；SW ArrayData = 3x3 旋转(row-major, 0..8) + 平移(9..11)。"""
+    try:
+        transform = get_com_member(component, "Transform2")
+        data = [float(value) for value in get_com_member(transform, "ArrayData")]
+    except Exception:
+        return None
+    if len(data) < 12:
+        return None
+    identity = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
+    if all(abs(data[index] - identity[index]) < 1e-12 for index in range(12)):
+        return None
+    return data
+
+
+def _apply_matrix(matrix: list[float] | None, x: float, y: float, z: float) -> tuple[float, float, float]:
+    if matrix is None:
+        return x, y, z
+    return (
+        matrix[0] * x + matrix[1] * y + matrix[2] * z + matrix[9],
+        matrix[3] * x + matrix[4] * y + matrix[5] * z + matrix[10],
+        matrix[6] * x + matrix[7] * y + matrix[8] * z + matrix[11],
+    )
+
+
+def _iter_face_sources(model: Any) -> Iterable[tuple[Any, Any, list[float] | None, str, str]]:
+    """@brief 零件直接取面；装配体遍历顶层零件组件并按组件变换输出。"""
+    try:
+        bodies = get_com_member(model, "GetBodies2", 0, True) or []
+    except Exception:
+        bodies = []
+    if bodies:
+        for body in bodies:
+            face = get_com_member(body, "GetFirstFace")
+            while face is not None:
+                yield model, face, None, "", ""
+                face = get_com_member(face, "GetNextFace")
+        return
+    try:
+        components = get_com_member(model, "GetComponents", False) or []
+    except Exception:
+        components = []
+    for component in components:
+        component_doc = get_com_member(component, "GetModelDoc2", default=None)
+        if component_doc is None:
+            continue
+        try:
+            if int(get_com_member(component_doc, "GetType", default=0)) != 1:
+                continue  # 嵌套装配体暂不支持，跳过
+        except Exception:
+            continue
+        matrix = _component_matrix(component)
+        name = str(get_com_member(component, "Name", default="") or "")
+        path = str(get_com_member(component_doc, "GetPathName", default="") or "")
+        try:
+            component_bodies = get_com_member(component_doc, "GetBodies2", 0, True) or []
+        except Exception:
+            component_bodies = []
+        for body in component_bodies:
+            face = get_com_member(body, "GetFirstFace")
+            while face is not None:
+                yield component_doc, face, matrix, name, path
+                face = get_com_member(face, "GetNextFace")
 
 
 def collect_identity(model: Any) -> dict[str, Any]:
-    """@brief 提取全部实体的面身份与逐面网格（米制、非索引三角形）。"""
-    extension = get_com_member(model, "Extension")
+    """@brief 提取全部实体的面身份与逐面网格（米制、非索引三角形）。
+
+    零件直接采集；装配体遍历顶层零件组件，面 PID 来自组件文档，几何按组件
+    变换到装配空间，并记录组件名/路径。嵌套装配体暂不支持（跳过）。
+    """
     faces: list[dict[str, Any]] = []
     positions: list[float] = []
     normals: list[float] = []
     face_ids: list[float] = []
-    for face in _iter_faces(model):
+    for owner_doc, face, matrix, component_name, component_path in _iter_face_sources(model):
+        extension = get_com_member(owner_doc, "Extension")
         pid = _face_pid(extension, face)
         feature = get_com_member(face, "GetFeature", default=None)
         feature_name = str(get_com_member(feature, "Name", default="")) if feature is not None else ""
         surface, params = _surface_info(face)
+        if params and len(params) >= 3:
+            center = _apply_matrix(matrix, params[0], params[1], params[2])
+            params = [center[0], center[1], center[2], *params[3:]]
         triangles = _face_triangles(face)
         face_index = len(faces)
         record: dict[str, Any] = {
@@ -115,10 +178,16 @@ def collect_identity(model: Any) -> dict[str, Any]:
             "surfaceParams": params,
             "triangleCount": len(triangles) // 9,
         }
+        if component_name:
+            record["component"] = component_name
+            record["componentPath"] = component_path
         if triangles:
             start = len(face_ids)
             for offset in range(0, len(triangles), 9):
                 ax, ay, az, bx, by, bz, cx, cy, cz = triangles[offset:offset + 9]
+                ax, ay, az = _apply_matrix(matrix, ax, ay, az)
+                bx, by, bz = _apply_matrix(matrix, bx, by, bz)
+                cx, cy, cz = _apply_matrix(matrix, cx, cy, cz)
                 ux, uy, uz = bx - ax, by - ay, bz - az
                 vx, vy, vz = cx - ax, cy - ay, cz - az
                 nx = uy * vz - uz * vy
@@ -222,6 +291,7 @@ def identity_mapping(identity: Mapping[str, Any], glb_path: str | Path) -> dict[
             "surface": face["surface"],
             "surfaceParams": face.get("surfaceParams"),
             "triangleCount": face["triangleCount"],
+            **({"component": face["component"], "componentPath": face["componentPath"]} if face.get("component") else {}),
         }
         for face in identity["faces"]
     ]

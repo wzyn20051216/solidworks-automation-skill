@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +39,32 @@ def _load_pillow():
         return Image, ImageChops
     except ImportError as exc:  # pragma: no cover
         raise RuntimeError("需要 Pillow（pip install pillow）才能做 PDF 视觉 Diff") from exc
+
+
+def extract_text_lines(path: str | Path) -> list[list[str]]:
+    """@brief 逐页抽取文字行（归一化空白），用于文字层 Diff。"""
+    fitz = _load_pymupdf()
+    documents = fitz.open(str(path))
+    pages: list[list[str]] = []
+    try:
+        for page in documents:
+            text = page.get_text("text") or ""
+            pages.append([
+                " ".join(line.split())
+                for line in text.splitlines()
+                if line.strip()
+            ])
+    finally:
+        documents.close()
+    return pages
+
+
+def _text_diff(before_lines: list[str], after_lines: list[str]) -> dict[str, list[str]]:
+    before = Counter(before_lines)
+    after = Counter(after_lines)
+    removed = list((before - after).elements())
+    added = list((after - before).elements())
+    return {"added": added[:20], "removed": removed[:20]}
 
 
 def render_pdf(path: str | Path, dpi: int = DEFAULT_DPI) -> list[Any]:
@@ -139,6 +166,8 @@ def diff_pdfs(
     """@brief 对比两版 PDF，返回逐页差异区块与图像产物。"""
     before_pages = render_pdf(before_path, dpi)
     after_pages = render_pdf(after_path, dpi)
+    before_text = extract_text_lines(before_path)
+    after_text = extract_text_lines(after_path)
     target_dir = Path(out_dir) if out_dir else Path(before_path).parent / "diff"
     target_dir.mkdir(parents=True, exist_ok=True)
     pages = []
@@ -146,12 +175,15 @@ def diff_pdfs(
     for index in range(max(len(before_pages), len(after_pages))):
         before_image = before_pages[index] if index < len(before_pages) else None
         after_image = after_pages[index] if index < len(after_pages) else None
+        page_before_text = before_text[index] if index < len(before_text) else []
+        page_after_text = after_text[index] if index < len(after_text) else []
         if before_image is None or after_image is None:
             pages.append({
                 "page": index + 1,
                 "status": "page_added" if before_image is None else "page_removed",
                 "diffRatio": 1.0,
                 "regions": [],
+                "textChanges": _text_diff(page_before_text, page_after_text),
             })
             total_changed += 1
             continue
@@ -163,10 +195,12 @@ def diff_pdfs(
         total_pixels = before_image.size[0] * before_image.size[1] or 1
         regions = _merge_regions(mask, block_px)
         overlay_path, side_path = _save_overlays(before_image, after_image, mask, regions, target_dir, stem, index)
+        text_changes = _text_diff(page_before_text, page_after_text)
         page = {
             "page": index + 1,
-            "status": "changed" if regions else "unchanged",
+            "status": "changed" if (regions or text_changes["added"] or text_changes["removed"]) else "unchanged",
             "diffRatio": round(changed_pixels / total_pixels, 6),
+            "textChanges": text_changes,
             "regions": [
                 {
                     "bboxPx": [region["x0"], region["y0"], region["x1"], region["y1"]],
@@ -179,12 +213,15 @@ def diff_pdfs(
             "sideBySideImage": str(side_path),
         }
         pages.append(page)
-        if regions:
+        if page["status"] == "changed":
             total_changed += 1
+    text_added = sum(len(page.get("textChanges", {}).get("added", [])) for page in pages)
+    text_removed = sum(len(page.get("textChanges", {}).get("removed", [])) for page in pages)
     return {
         "schemaVersion": SCHEMA_VERSION,
         "kind": "drawing-pdf-diff",
         "status": "changed" if total_changed else "unchanged",
+        "textSummary": {"added": text_added, "removed": text_removed},
         "before": str(before_path),
         "after": str(after_path),
         "dpi": dpi,

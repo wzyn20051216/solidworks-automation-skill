@@ -10,6 +10,8 @@
 
 当前发布版本为 **v2.2.0**。本版交付 SolidWorks 实时执行预览、AutoCAD 中文字体与 DXF 制图检查报告，以及 Codex 只读权限、筋特征、可选实例附着回退和孔失败诊断改进。工程阶段复核继续保留。技能 ZIP、MCPB、CAD Studio 安装版与便携版使用同版运行时。下载和升级见 [v2.2.0 发布说明](docs/releases/v2.2.0.md)。
 
+> **主线新增（尚未发版）**：实体身份预览（面 PID + 逐面 GLB，应用内点面/剖切/局部放大）、变更快照与实体级影响分析、结构/PDF Diff、受影响项重生成复核闭环。命令与契约见 [references/drawing.md](references/drawing.md)。
+
 CAD Studio 会对各生产执行器统一检查交付文件是否为本轮新增或内容已变化；旧文件拒绝交付，证据不足转为待复核。扫描范围、兼容性与验证方法见[本轮交付门禁](references/delivery-freshness.md)。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)

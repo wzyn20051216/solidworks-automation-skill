@@ -59,6 +59,7 @@ export type PreviewSelection = {
   feature?: string;
   surface?: string;
   pid?: string;
+  component?: string;
 };
 
 export type PreviewIdentityFace = {
@@ -68,6 +69,8 @@ export type PreviewIdentityFace = {
   surface: string;
   surfaceParams?: number[] | null;
   triangleCount: number;
+  component?: string;
+  componentPath?: string;
 };
 
 export type PreviewIdentityMapping = {

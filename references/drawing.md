@@ -116,6 +116,9 @@ Schema 与能力预检双重校验。
 
 - `scripts/sw_identity.py`：导出面持久引用 ID（PID）、特征/曲面语义与逐面 GLB
   （`<stem>.glb` + `<stem>.mapping.json`），供应用预览点选与身份追溯。
+  装配体支持顶层零件组件：PID 来自组件文档，几何按组件变换（SW ArrayData：
+  3x3 旋转 0..8 + 平移 9..11）变换到装配空间并记录 `component/componentPath`；
+  嵌套装配体暂跳过。SW2026 齿轮箱真机验证 4402 面 / 16 组件与包围盒一致。
   真机契约：PID 在 `ForceRebuild3`、参数修改与保存重开后稳定；基线必须在最终路径
   重开后的文档上采集（SaveAs 到新路径后需关闭重开）；网格 `GetTessTriangles(True)`
   为米制。
@@ -125,11 +128,13 @@ Schema 与能力预检双重校验。
 - `scripts/drawing_diff.py`：对两版 `inspect_drawing_structure` 结果做结构 Diff
   （视图/尺寸/注释的增删改与位置变化），输出 JSON 与中文 Markdown 摘要。
 - `scripts/drawing_pdf_diff.py`：PDF 视觉 Diff（PyMuPDF + Pillow），逐页栅格化、
-  区块差异与红 overlay/左右对照图，输出 `overlayImage`/`sideBySideImage` 供人工复核。
+  区块差异与红 overlay/左右对照图，输出 `overlayImage`/`sideBySideImage` 供人工复核；
+  同时抽取文字层做行级 `textChanges`（新增/删除文字，`textSummary` 汇总）。
 - `scripts/sw_preview_bundle.py`：一次导出 `<stem>.glb` + `<stem>.mapping.json` +
   `<stem>.preview.json`（`identityMapping` 预置），应用 CadPreview 可直接启用
   面拾取、剖切工具与变更影响面板。应用执行器会在 SolidWorks 已运行且存在
-  `.sldprt` 产物时自动调用（`CAD_STUDIO_IDENTITY_PREVIEW=0` 可关闭；失败只记风险）。
+  `.sldprt/.sldasm` 产物时自动调用（`CAD_STUDIO_IDENTITY_PREVIEW=0` 可关闭；
+  任务级 `uiConfig.identityPreview=false` / `identityPreviewMaxParts` 覆盖默认；失败只记风险）。
 - `scripts/sw_regen_guard.py`：变更闭环——快照对比 →（仅模型变化时）重生成图纸 →
   结构 Diff + PDF Diff → 生成 `*.review.json` 逐项复核包与 `*.snapshot.next.json`
   新基线。复核包不会自动通过 Reviewer Gate，必须人工确认后才能交付。

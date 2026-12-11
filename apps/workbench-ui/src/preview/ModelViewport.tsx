@@ -12,12 +12,20 @@ export type SectionDrawResult = {
   snappedEnd: boolean;
 };
 
+export type DetailDrawResult = {
+  centerMm: SectionPointMm;
+  radiusMm: number;
+  snapped: boolean;
+};
+
 type ModelViewportProps = {
   url: string;
   path?: string;
   identity?: PreviewIdentityMapping | null;
   sectionActive?: boolean;
   onSectionLine?: (result: SectionDrawResult) => void;
+  detailActive?: boolean;
+  onDetailCircle?: (result: DetailDrawResult) => void;
   onPhase: (phase: string, message?: string) => void;
   onSelection: (selection: PreviewSelection | null) => void;
   onStats: (stats: PreviewStats) => void;
@@ -30,12 +38,14 @@ function boundsLabel(size: { x: number; y: number; z: number }) {
 }
 
 /** @brief Three.js 网格视口，采用按需渲染避免预览空转。 */
-export const ModelViewport = forwardRef<PreviewActions, ModelViewportProps>(function ModelViewport({ url, path, identity, sectionActive, onSectionLine, onPhase, onSelection, onStats, onProjection, onFailure }, ref) {
+export const ModelViewport = forwardRef<PreviewActions, ModelViewportProps>(function ModelViewport({ url, path, identity, sectionActive, onSectionLine, detailActive, onDetailCircle, onPhase, onSelection, onStats, onProjection, onFailure }, ref) {
   const hostRef = useRef<HTMLDivElement>(null);
   const actionsRef = useRef<PreviewActions | null>(null);
   const identityRef = useRef<PreviewIdentityMapping | null>(null);
   const sectionActiveRef = useRef(false);
   const onSectionLineRef = useRef<((result: SectionDrawResult) => void) | undefined>(undefined);
+  const detailActiveRef = useRef(false);
+  const onDetailCircleRef = useRef<((result: DetailDrawResult) => void) | undefined>(undefined);
   const rendererRef = useRef<import("three").WebGLRenderer | null>(null);
   const controlsRef = useRef<import("three/examples/jsm/controls/OrbitControls.js").OrbitControls | null>(null);
 
@@ -54,10 +64,12 @@ export const ModelViewport = forwardRef<PreviewActions, ModelViewportProps>(func
 
   useEffect(() => {
     sectionActiveRef.current = Boolean(sectionActive);
+    detailActiveRef.current = Boolean(detailActive);
     onSectionLineRef.current = onSectionLine;
-    if (controlsRef.current) controlsRef.current.enabled = !sectionActive;
-    if (rendererRef.current) rendererRef.current.domElement.style.cursor = sectionActive ? "crosshair" : "";
-  }, [sectionActive, onSectionLine]);
+    onDetailCircleRef.current = onDetailCircle;
+    if (controlsRef.current) controlsRef.current.enabled = !sectionActive && !detailActive;
+    if (rendererRef.current) rendererRef.current.domElement.style.cursor = sectionActive || detailActive ? "crosshair" : "";
+  }, [sectionActive, onSectionLine, detailActive, onDetailCircle]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -71,6 +83,8 @@ export const ModelViewport = forwardRef<PreviewActions, ModelViewportProps>(func
     let faceOverlay: import("three").Mesh | undefined;
     let sectionLineObj: import("three").Line | undefined;
     let removeSectionListeners: (() => void) | undefined;
+    let detailCircleObj: import("three").LineLoop | undefined;
+    let removeDetailListeners: (() => void) | undefined;
     let suppressClick = false;
     let cleanupMaterials: Array<() => void> = [];
     actionsRef.current = null;
@@ -256,6 +270,7 @@ export const ModelViewport = forwardRef<PreviewActions, ModelViewportProps>(func
           feature: faceInfo?.feature,
           surface: faceInfo?.surface,
           pid: faceInfo?.pid,
+          component: faceInfo?.component,
         });
         render();
       });
@@ -328,6 +343,72 @@ export const ModelViewport = forwardRef<PreviewActions, ModelViewportProps>(func
         renderer?.domElement.removeEventListener("pointermove", onSectionPointerMove);
         window.removeEventListener("pointerup", onSectionPointerUp);
       };
+
+      let detailCenter: import("three").Vector3 | null = null;
+      let draggingDetail = false;
+      const setDetailCircle = (center: import("three").Vector3, radiusWorld: number) => {
+        const radius = Math.max(radiusWorld, 0.0005);
+        const points: import("three").Vector3[] = [];
+        for (let step = 0; step < 64; step += 1) {
+          const angle = (step / 64) * Math.PI * 2;
+          points.push(new THREE.Vector3(
+            center.x + Math.cos(angle) * radius,
+            center.y + Math.sin(angle) * radius,
+            0,
+          ));
+        }
+        const geometry = new THREE.BufferGeometry().setFromPoints(points);
+        if (detailCircleObj) {
+          detailCircleObj.geometry.dispose();
+          detailCircleObj.geometry = geometry;
+        } else {
+          detailCircleObj = new THREE.LineLoop(geometry, new THREE.LineBasicMaterial({ color: 0x2f6fd6, depthTest: false }));
+          detailCircleObj.renderOrder = 20;
+          scene.add(detailCircleObj);
+        }
+        render();
+      };
+      const onDetailPointerDown = (event: PointerEvent) => {
+        if (!detailActiveRef.current || event.button !== 0) return;
+        const point = pointerToPlane(event);
+        if (!point) return;
+        event.stopPropagation();
+        event.preventDefault();
+        draggingDetail = true;
+        suppressClick = true;
+        detailCenter = point.clone();
+        setDetailCircle(detailCenter, 0.001);
+      };
+      const onDetailPointerMove = (event: PointerEvent) => {
+        if (!draggingDetail || !detailCenter) return;
+        const point = pointerToPlane(event);
+        if (point) setDetailCircle(detailCenter, detailCenter.distanceTo(point));
+      };
+      const onDetailPointerUp = (event: PointerEvent) => {
+        if (!draggingDetail || !detailCenter) return;
+        draggingDetail = false;
+        const point = pointerToPlane(event) ?? detailCenter;
+        const radiusMmRaw = detailCenter.distanceTo(point) * 1000;
+        const holes = holesFromIdentity(identityRef.current);
+        const snapped = snapToHoles({ xMm: detailCenter.x * 1000, yMm: detailCenter.y * 1000 }, holes);
+        const radiusMm = Math.max(1, radiusMmRaw);
+        setDetailCircle(new THREE.Vector3(snapped.xMm / 1000, snapped.yMm / 1000, 0), radiusMm / 1000);
+        onDetailCircleRef.current?.({
+          centerMm: { xMm: snapped.xMm, yMm: snapped.yMm },
+          radiusMm,
+          snapped: snapped.snapped,
+        });
+        detailCenter = null;
+        render();
+      };
+      renderer.domElement.addEventListener("pointerdown", onDetailPointerDown, true);
+      renderer.domElement.addEventListener("pointermove", onDetailPointerMove);
+      window.addEventListener("pointerup", onDetailPointerUp);
+      removeDetailListeners = () => {
+        renderer?.domElement.removeEventListener("pointerdown", onDetailPointerDown, true);
+        renderer?.domElement.removeEventListener("pointermove", onDetailPointerMove);
+        window.removeEventListener("pointerup", onDetailPointerUp);
+      };
       fit();
       controls.saveState();
       onStats({ meshCount, boundsLabel: boundsLabel(size), units: "mm" });
@@ -343,11 +424,18 @@ export const ModelViewport = forwardRef<PreviewActions, ModelViewportProps>(func
       controlsRef.current = null;
       rendererRef.current = null;
       removeSectionListeners?.();
+      removeDetailListeners?.();
       if (sectionLineObj) {
         sectionLineObj.removeFromParent();
         sectionLineObj.geometry.dispose();
         (sectionLineObj.material as import("three").Material).dispose();
         sectionLineObj = undefined;
+      }
+      if (detailCircleObj) {
+        detailCircleObj.removeFromParent();
+        detailCircleObj.geometry.dispose();
+        (detailCircleObj.material as import("three").Material).dispose();
+        detailCircleObj = undefined;
       }
       resizeObserver?.disconnect();
       controls?.dispose();

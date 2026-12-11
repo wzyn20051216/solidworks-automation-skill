@@ -138,6 +138,8 @@ python scripts\cad_studio.py create-ocp-loft --input .\loft.json --out-dir .\out
 
 工程图和 BOM 任务会额外返回视图、真实尺寸、BOM 行、模型/工程图关系和复核发现。SW2024 与 SW2026 SP01.1 中“模型尺寸自动插入并回读真实尺寸实体”已作为独立能力验证；SW2026 回归连续三次读取到 3 个真实视图和 6 个真实尺寸实体。完整工程图仍为 `pilot`，文件存在不等于交付完成，图幅、视图布局、尺寸链、孔表、标题栏和 BOM 仍需人工复核。
 
+主线新增能力（尚未随安装包发布）：任务产物包含 `.sldprt/.sldasm`（顶层零件组件）且本机 SolidWorks 已运行时，执行器会自动生成 `preview-identity/`（GLB + 面身份映射 + preview 清单），预览面板可点面查看特征/持久 ID，并可用“剖切/局部”工具生成 DrawingSpec 片段；零件与 DrawingSpec 同任务产出时会自动建立 `change/*.snapshot.json` 变更基线。任务配置可用 `identityPreview: false`、`changeSnapshot: false` 关闭这两项后处理。变更后使用 `python scripts\sw_regen_guard.py --snapshot ... --model ... --spec ...` 重生成图纸并输出 `*.review.json` 逐项复核包，复核通过前不得交付。
+
 AutoCAD 后端分为 DXF 无头检查、白名单命令桥、COM 和 .NET。当前本机 AutoCAD 2024 的 COM 代理仍不稳定；独立的 .NET 后端已用本机 Managed API 连续完成白名单真机回归，可创建并重开真实 DWG，生成 PDF/PNG，并回读图元、图层和真实尺寸。前置检查会复验最近三次报告及产物哈希，完整时返回 `verified`，证据损坏时自动降级；这不代表任意 DWG 操作或任意插件代码均可用。可运行：
 
 ```powershell
