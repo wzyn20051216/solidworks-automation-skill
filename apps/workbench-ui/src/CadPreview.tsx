@@ -8,9 +8,9 @@ import { PreviewInspector } from "./preview/PreviewInspector";
 import { PreviewStatus } from "./preview/PreviewStatus";
 import { PreviewToolbar } from "./preview/PreviewToolbar";
 import type { PreviewActions, PreviewChangeImpact, PreviewIdentityMapping, PreviewLayer, PreviewManifest, PreviewMode, PreviewPhase, PreviewScene, PreviewSelection, PreviewStats } from "./preview/previewTypes";
-import { sectionSpecFromLine } from "./preview/previewIdentity";
+import { detailSpecFromCircle, sectionSpecFromLine } from "./preview/previewIdentity";
 import { fileName, mimeType, modeForPath, resolveSiblingPath } from "./preview/previewUtils";
-import type { SectionDrawResult } from "./preview/ModelViewport";
+import type { DetailDrawResult, SectionDrawResult } from "./preview/ModelViewport";
 
 export type CadPreviewArtifact = {
   path?: string;
@@ -107,6 +107,8 @@ export function CadPreview({ artifact }: { artifact?: CadPreviewArtifact }) {
   const [projection, setProjection] = useState<"perspective" | "orthographic">("perspective");
   const [sectionActive, setSectionActive] = useState(false);
   const [sectionResult, setSectionResult] = useState<{ spec: ReturnType<typeof sectionSpecFromLine>; snappedStart: boolean; snappedEnd: boolean } | null>(null);
+  const [detailActive, setDetailActive] = useState(false);
+  const [detailResult, setDetailResult] = useState<{ spec: ReturnType<typeof detailSpecFromCircle>; snapped: boolean } | null>(null);
   const effectiveMode = loaded?.mode ?? modeForPath(artifact?.path);
   const ready = phase === "可交互";
 
@@ -117,6 +119,14 @@ export function CadPreview({ artifact }: { artifact?: CadPreviewArtifact }) {
       snappedEnd: result.snappedEnd,
     });
     setSectionActive(false);
+  }, []);
+
+  const handleDetailCircle = useCallback((result: DetailDrawResult) => {
+    setDetailResult({
+      spec: detailSpecFromCircle(result.centerMm, result.radiusMm),
+      snapped: result.snapped,
+    });
+    setDetailActive(false);
   }, []);
 
   const setPreviewPhase = useCallback((next: string, detail = "") => {
@@ -133,6 +143,8 @@ export function CadPreview({ artifact }: { artifact?: CadPreviewArtifact }) {
     setVisibleLayers(new Set());
     setSectionActive(false);
     setSectionResult(null);
+    setDetailActive(false);
+    setDetailResult(null);
     actionsRef.current = null;
     const sourcePath = artifact?.previewManifest || artifact?.path;
     if (!sourcePath || artifact?.exists === false) {
@@ -262,6 +274,7 @@ export function CadPreview({ artifact }: { artifact?: CadPreviewArtifact }) {
           {loaded?.mode === "mesh" ? (
             <ModelViewport ref={modelActionsRef} url={loaded.url} path={loaded.path} identity={loaded.identity ?? null}
               sectionActive={sectionActive} onSectionLine={handleSectionLine}
+              detailActive={detailActive} onDetailCircle={handleDetailCircle}
               onPhase={setPreviewPhase} onSelection={setSelection} onStats={setStats} onProjection={setProjection} onFailure={handleModelFailure} />
           ) : loaded?.mode === "dxf" ? (
             <DxfViewport ref={dxfActionsRef} url={loaded.url} visibleLayers={visibleLayers} onLayers={setLayers} onStats={setStats} onPhase={setPreviewPhase} onSelection={setSelection} />
@@ -319,11 +332,36 @@ export function CadPreview({ artifact }: { artifact?: CadPreviewArtifact }) {
           </div>
         </div>
       ) : null}
+      {detailResult ? (
+        <div style={{ display: "flex", gap: 12, alignItems: "flex-start", margin: "8px 0", padding: "10px 12px", background: "#eef3fd", border: "1px solid #b9c9ea", borderRadius: 10 }}>
+          <div style={{ flex: 1 }}>
+            <strong style={{ fontSize: 12 }}>局部放大（视图局部坐标 mm）</strong>
+            <div style={{ fontFamily: "var(--mono, monospace)", fontSize: 12, marginTop: 4 }}>
+              圆心 [{detailResult.spec.centerMmLocal.join(", ")}] · 半径 {detailResult.spec.radiusMm} mm{detailResult.snapped ? " · 已吸附孔心" : ""}
+            </div>
+            <div style={{ fontFamily: "var(--mono, monospace)", fontSize: 11, marginTop: 4, opacity: 0.75 }}>
+              {JSON.stringify({ details: [detailResult.spec] })}
+            </div>
+          </div>
+          <div style={{ display: "flex", gap: 6 }}>
+            <button type="button" onClick={() => {
+              const text = JSON.stringify({ details: [detailResult.spec] }, null, 2);
+              void navigator.clipboard?.writeText(text);
+            }}>复制片段</button>
+            <button type="button" onClick={() => setDetailResult(null)}>关闭</button>
+          </div>
+        </div>
+      ) : null}
       <PreviewToolbar ready={ready} mode={effectiveMode} projection={projection} actions={activeActions}
         section={{ active: sectionActive, onToggle: () => {
           const next = !sectionActive;
           setSectionActive(next);
-          if (next) activeActions?.setStandardView("front");
+          if (next) { setDetailActive(false); activeActions?.setStandardView("front"); }
+        } }}
+        detail={{ active: detailActive, onToggle: () => {
+          const next = !detailActive;
+          setDetailActive(next);
+          if (next) { setSectionActive(false); activeActions?.setStandardView("front"); }
         } }} />
     </section>
   );

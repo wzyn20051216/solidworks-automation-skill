@@ -7,10 +7,11 @@ type PreviewToolbarProps = {
   projection: "perspective" | "orthographic";
   actions?: PreviewActions | null;
   section?: { active: boolean; onToggle: () => void };
+  detail?: { active: boolean; onToggle: () => void };
 };
 
 /** @brief CAD 视口的紧凑图标工具栏。 */
-export function PreviewToolbar({ ready, mode, projection, actions, section }: PreviewToolbarProps) {
+export function PreviewToolbar({ ready, mode, projection, actions, section, detail }: PreviewToolbarProps) {
   const disabled = !ready || !actions;
   return (
     <div className="cad-preview-tools mechanical">
@@ -22,6 +23,10 @@ export function PreviewToolbar({ ready, mode, projection, actions, section }: Pr
       {section && mode === "mesh" ? (
         <button type="button" title="剖切标注：在前视图拖一条剖切线" aria-label="剖切标注" aria-pressed={section.active}
           disabled={disabled} onClick={section.onToggle} style={section.active ? { outline: "2px solid #d66b1f" } : undefined}>剖切</button>
+      ) : null}
+      {detail && mode === "mesh" ? (
+        <button type="button" title="局部放大：在前视图拖一个圆" aria-label="局部放大" aria-pressed={detail.active}
+          disabled={disabled} onClick={detail.onToggle} style={detail.active ? { outline: "2px solid #2f6fd6" } : undefined}>局部</button>
       ) : null}
       <span className="view-cluster" aria-label="标准视图">
         {(["iso", "front", "right", "top"] as const).map((view) => (

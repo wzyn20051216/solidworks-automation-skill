@@ -1,7 +1,7 @@
 """
 执行器身份预览后处理：为零件产物自动生成 GLB + 映射清单。
 
-只处理 .sldprt（装配身份暂不支持）；失败不阻断任务，作为风险返回。
+处理 .sldprt 与 .sldasm（装配为顶层零件组件）；失败不阻断任务，作为风险返回。
 可用环境变量 ``CAD_STUDIO_IDENTITY_PREVIEW=0`` 关闭自动生成。
 """
 from __future__ import annotations
@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
-IDENTITY_SUFFIXES = {".sldprt"}
+IDENTITY_SUFFIXES = {".sldprt", ".sldasm"}
 DEFAULT_OUTPUT_DIR_NAME = "preview-identity"
 
 Exporter = Callable[[str, Path, str], Mapping[str, Any]]
@@ -56,6 +56,16 @@ def _default_exporter(path: str, out_dir: Path, stem: str) -> Mapping[str, Any]:
 
 def _env_disabled() -> bool:
     return os.environ.get("CAD_STUDIO_IDENTITY_PREVIEW", "1").strip().lower() in {"0", "false", "off", "no"}
+
+
+def identity_preview_options(ui_config: Mapping[str, Any] | None) -> dict[str, Any]:
+    """@brief 任务级开关：uiConfig.identityPreview 为布尔时覆盖环境默认。"""
+    config = ui_config if isinstance(ui_config, Mapping) else {}
+    value = config.get("identityPreview")
+    disabled = (not value) if isinstance(value, bool) else None
+    raw_max = config.get("identityPreviewMaxParts")
+    max_parts = int(raw_max) if isinstance(raw_max, int) and not isinstance(raw_max, bool) and raw_max > 0 else 1
+    return {"disabled": disabled, "max_parts": max_parts}
 
 
 def select_identity_candidates(artifacts: Iterable[Mapping[str, Any]]) -> list[Path]:

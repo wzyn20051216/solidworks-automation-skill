@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { BufferGeometry, Float32BufferAttribute, Uint16BufferAttribute } from "three";
 import {
-  collectFacePositions, faceVertexIndices, findFaceInfo, holesFromIdentity, resolveFaceId,
+  collectFacePositions, detailSpecFromCircle, faceVertexIndices, findFaceInfo, holesFromIdentity, resolveFaceId,
   sectionSpecFromLine, snapToHoles, surfaceLabel, toFrontViewMm,
 } from "./previewIdentity";
 
@@ -94,6 +94,15 @@ describe("previewIdentity", () => {
     expect(snapToHoles({ xMm: -29, yMm: 15.5 }, holes)).toEqual({ xMm: -30, yMm: 15, snapped: true });
     expect(snapToHoles({ xMm: 10, yMm: 10 }, holes)).toEqual({ xMm: 10, yMm: 10, snapped: false });
     expect(snapToHoles({ xMm: 0, yMm: 0 }, [])).toEqual({ xMm: 0, yMm: 0, snapped: false });
+  });
+
+  it("builds DrawingSpec detail declarations from the drawn circle", () => {
+    const detail = detailSpecFromCircle({ xMm: -30.04, yMm: 14.96 }, 6.2);
+    expect(detail).toEqual({
+      id: "D1", baseView: "front", label: "B",
+      centerMmLocal: [-30.04, 14.96], radiusMm: 6.2, scale: "2:1",
+    });
+    expect(detailSpecFromCircle({ xMm: 0, yMm: 0 }, 0.2).radiusMm).toBe(1);
   });
 
   it("builds DrawingSpec section declarations from the drawn line", () => {

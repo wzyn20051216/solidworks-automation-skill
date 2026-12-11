@@ -114,9 +114,42 @@ class FakeModel:
     def __init__(self, faces):
         self.body = FakeBody(faces)
         self.Extension = FakeExtension()
+        self.path = ""
 
     def GetBodies2(self, body_type, visible_only):
         return [self.body]
+
+    def GetType(self):
+        return 1
+
+    def GetPathName(self):
+        return self.path
+
+
+class FakeTransform:
+    def __init__(self, data):
+        self.ArrayData = tuple(data)
+
+
+class FakeComponent:
+    def __init__(self, name, document, data=None):
+        self.Name = name
+        self.document = document
+        self.Transform2 = FakeTransform(data or [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0])
+
+    def GetModelDoc2(self):
+        return self.document
+
+
+class FakeAssembly:
+    def __init__(self, components):
+        self.components = components
+
+    def GetBodies2(self, body_type, visible_only):
+        return []
+
+    def GetComponents(self, top_level_only):
+        return list(self.components)
 
 
 def tri(*points):
@@ -203,6 +236,46 @@ def test_export_identity_writes_glb_and_mapping(tmp_path):
     assert mapping["glb"] == result["glb"]
     assert [face["pid"] for face in mapping["faces"]] == ["01020304", "0506"]
     assert mapping["faces"][1]["surface"] == "cylinder"
+
+
+def assembly_part(path="E:/cad/part1.sldprt"):
+    part = FakeModel([
+        FakeFace(b"\x11", FakeSurface("cylinder", [0, 0, 0, 0, 0, 1, 0.004]), "凸台-拉伸1",
+                 tri((0, 0, 0), (0.01, 0, 0), (0, 0.01, 0))),
+    ])
+    part.path = path
+    return part
+
+
+def test_assembly_identity_applies_component_transform_and_metadata():
+    part = assembly_part()
+    matrix = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0.1, 0.2, 0.3, 1, 0, 0, 0]
+    assembly = FakeAssembly([FakeComponent("part1-1", part, matrix)])
+    identity = sw_identity.collect_identity(assembly)
+    assert identity["faceCount"] == 1
+    face = identity["faces"][0]
+    assert face["component"] == "part1-1"
+    assert face["componentPath"] == part.path
+    assert identity["positions"][:3] == pytest.approx([0.1, 0.2, 0.3])
+    assert face["surfaceParams"][:3] == pytest.approx([0.1, 0.2, 0.3])
+    assert face["surfaceParams"][6] == pytest.approx(0.004)
+
+
+def test_assembly_identity_skips_nested_assembly_components():
+    nested = types.SimpleNamespace(GetType=lambda: 2, GetPathName=lambda: "E:/cad/sub.sldasm")
+    inner = FakeModel([FakeFace(b"\x22", FakeSurface("plane"), "f", tri((0, 0, 0), (1, 0, 0), (0, 1, 0)))])
+    inner.GetType = lambda: 2
+    assembly = FakeAssembly([FakeComponent("sub-1", inner)])
+    with pytest.raises(sw_identity.IdentityExtractionError):
+        sw_identity.collect_identity(assembly)
+
+
+def test_assembly_identity_keeps_component_with_identity_transform():
+    part = assembly_part()
+    assembly = FakeAssembly([FakeComponent("part1-2", part)])
+    identity = sw_identity.collect_identity(assembly)
+    assert identity["faces"][0]["component"] == "part1-2"
+    assert identity["positions"][:3] == pytest.approx([0, 0, 0])
 
 
 def test_glb_face_ids_match_face_index(tmp_path):

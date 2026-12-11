@@ -65,6 +65,20 @@ def test_text_change_is_detected(tmp_path):
     report = drawing_pdf_diff.diff_pdfs(before, after, out_dir=tmp_path / "diff", dpi=96)
     assert report["status"] == "changed"
     assert report["pages"][0]["diffRatio"] > 0
+    text_changes = report["pages"][0]["textChanges"]
+    assert "VERSION A" in text_changes["removed"]
+    assert "VERSION B" in text_changes["added"]
+    assert report["textSummary"] == {"added": 1, "removed": 1}
+
+
+def test_identical_text_reports_no_text_changes(tmp_path):
+    before = tmp_path / "a.pdf"
+    after = tmp_path / "b.pdf"
+    make_pdf(before, text="SAME TEXT")
+    make_pdf(after, text="SAME TEXT")
+    report = drawing_pdf_diff.diff_pdfs(before, after, out_dir=tmp_path / "diff", dpi=72)
+    assert report["textSummary"] == {"added": 0, "removed": 0}
+    assert report["pages"][0]["textChanges"] == {"added": [], "removed": []}
 
 
 def test_page_count_change(tmp_path):

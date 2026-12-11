@@ -34,7 +34,8 @@ def structure_diff():
 def pdf_diff():
     return {
         "status": "changed", "changedPages": 1, "pages": [
-            {"page": 1, "status": "changed", "regions": [{"bboxPx": [1, 2, 3, 4]}], "overlayImage": "x.png"},
+            {"page": 1, "status": "changed", "regions": [{"bboxPx": [1, 2, 3, 4]}], "overlayImage": "x.png",
+             "textChanges": {"added": ["16"], "removed": ["12"]}},
             {"page": 2, "status": "unchanged", "regions": []},
         ],
     }
@@ -54,7 +55,9 @@ def test_review_package_collects_all_evidence():
     assert package["manualReviewRequired"] is True
     types = [item["type"] for item in package["reviewItems"]]
     assert "impact" in types and "hole_radius" in types and "hole_moved" in types
-    assert "structure" in types and "pdf_page" in types
+    assert "structure" in types and "pdf_page" in types and "pdf_text" in types
+    text_items = [item for item in package["reviewItems"] if item["type"] == "pdf_text"]
+    assert {(item["change"], item["text"]) for item in text_items} == {("added", "16"), ("removed", "12")}
     assert "尺寸变化: 1" in package["structureSummaryMarkdown"]
     assert package["regenerated"]["pdf"] == "a.pdf"
 
