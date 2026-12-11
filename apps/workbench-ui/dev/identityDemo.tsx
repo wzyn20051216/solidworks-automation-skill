@@ -15,6 +15,7 @@ root.render(
         sourceArtifact: "demo/change-demo.sldprt",
         sourceBackend: "sw_identity",
       }}
+      onRegenerate={() => { (window as unknown as { __regenClicked: boolean }).__regenClicked = true; }}
     />
   </div>,
 );

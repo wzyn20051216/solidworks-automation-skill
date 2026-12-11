@@ -10,6 +10,8 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
+import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -27,6 +29,7 @@ SNAPSHOT_KIND = "cad-change-snapshot"
 RADIUS_TOLERANCE_M = 1e-9
 CENTER_TOLERANCE_M = 1e-6
 DRAWING_OUTPUT_SUFFIXES = {".slddrw", ".pdf", ".dxf", ".dwg", ".svg", ".png"}
+DIAMETER_PATTERN = re.compile(r"[ØΦ]\s*([0-9]+(?:\.[0-9]+)?)")
 
 
 class ChangeSnapshotError(RuntimeError):
@@ -78,6 +81,59 @@ def _holes(identity: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     return holes
 
 
+def _parse_diameter(specification: Any) -> float | None:
+    match = DIAMETER_PATTERN.search(str(specification or ""))
+    return float(match.group(1)) if match else None
+
+
+def spec_semantics(spec: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """@brief 固化 DrawingSpec 的孔与尺寸语义，用于把模型变化映射到具体 ID。"""
+    if not isinstance(spec, Mapping):
+        return None
+    holes = []
+    for row in spec.get("holeRequirements") or []:
+        if not isinstance(row, Mapping):
+            continue
+        holes.append({
+            "id": str(row.get("id") or ""),
+            "diameterMm": _parse_diameter(row.get("specification")),
+            "locationsMm": [[float(v) for v in (loc or [])][:2] for loc in row.get("locationsMm") or []],
+            "view": row.get("view"),
+        })
+    dimensions = []
+    for row in spec.get("requiredDimensions") or []:
+        if not isinstance(row, Mapping):
+            continue
+        dimensions.append({
+            "id": str(row.get("id") or ""),
+            "view": row.get("view"),
+            "kind": row.get("kind"),
+            "valueMm": row.get("valueMm"),
+            "holeId": row.get("holeId"),
+        })
+    return {"holes": holes, "dimensions": dimensions}
+
+
+def _match_hole_requirement(center_mm: list[float], radius_mm: float, holes: list[dict[str, Any]],
+                            before_radius_mm: float | None = None) -> dict[str, Any] | None:
+    best = None
+    best_distance = 2.0
+    for hole in holes:
+        diameter = hole.get("diameterMm")
+        if diameter is not None:
+            after_diff = abs(diameter / 2.0 - radius_mm)
+            before_diff = abs(diameter / 2.0 - before_radius_mm) if before_radius_mm is not None else after_diff
+            if min(after_diff, before_diff) > 0.05:
+                continue
+        for location in hole.get("locationsMm") or []:
+            if len(location) < 2:
+                continue
+            distance = math.hypot(location[0] - center_mm[0], location[1] - center_mm[1])
+            if distance <= best_distance:
+                best, best_distance = hole, distance
+    return best
+
+
 def drawing_view_index(spec: Mapping[str, Any]) -> dict[str, Any]:
     """@brief 从 DrawingSpec 提取视图依赖：标准视图 + sections/details。"""
     views = dict(spec.get("views") or {})
@@ -107,6 +163,7 @@ def build_snapshot(
     spec_content = dict(spec) if spec is not None else None
     if spec_content is None and spec_path and Path(spec_path).is_file():
         spec_content = json.loads(Path(spec_path).read_text(encoding="utf-8"))
+    semantics = spec_semantics(spec_content)
     return {
         "schemaVersion": SCHEMA_VERSION,
         "kind": SNAPSHOT_KIND,
@@ -135,6 +192,7 @@ def build_snapshot(
             "path": str(spec_path) if spec_path else "",
             "sha256": sha256_file(spec_path),
             "views": drawing_view_index(spec_content) if spec_content else None,
+            "semantics": semantics,
         },
         "outputs": [
             {"kind": str(item.get("kind", "")), "path": str(item.get("path", "")), "sha256": sha256_file(item.get("path"))}
@@ -267,6 +325,34 @@ def compare_snapshots(
                 "moved": moved,
             })
 
+    semantics = before.get("spec", {}).get("semantics")
+    if not semantics:
+        spec_content = dict(spec) if spec is not None else None
+        if spec_content is None and spec_path and Path(spec_path).is_file():
+            try:
+                spec_content = json.loads(Path(spec_path).read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                spec_content = None
+        semantics = spec_semantics(spec_content)
+    affected_hole_ids: list[str] = []
+    affected_dimensions: list[dict[str, Any]] = []
+    if semantics:
+        for change in hole_changes:
+            match = _match_hole_requirement(
+                change["afterCenterMm"], change["afterRadiusMm"], semantics.get("holes") or [],
+                change.get("beforeRadiusMm"),
+            )
+            if match and match.get("id") and match["id"] not in affected_hole_ids:
+                affected_hole_ids.append(match["id"])
+        for dimension in semantics.get("dimensions") or []:
+            if dimension.get("holeId") and dimension["holeId"] in affected_hole_ids:
+                affected_dimensions.append({
+                    "id": dimension.get("id"),
+                    "view": dimension.get("view"),
+                    "kind": dimension.get("kind"),
+                    "reason": "holeId",
+                })
+
     spec_sha_old = str(before.get("spec", {}).get("sha256") or "")
     spec_sha_new = sha256_file(spec_path)
     if spec is not None and not spec_path:
@@ -296,6 +382,9 @@ def compare_snapshots(
         reasons.append({"code": "FACE_REMOVED", "severity": "blocking", "message": f"删除 {len(removed_faces)} 个面，引用这些面的标注可能失效"})
     if hole_changes:
         reasons.append({"code": "HOLE_CHANGED", "severity": "review", "message": f"{len(hole_changes)} 个孔的位置或半径变化"})
+    if affected_dimensions:
+        reasons.append({"code": "DIMENSIONS_AFFECTED", "severity": "review",
+                        "message": "尺寸绑定孔变化: " + "、".join(item["id"] for item in affected_dimensions)})
     if changed and not hole_changes:
         reasons.append({"code": "SURFACE_CHANGED", "severity": "review", "message": f"{len(changed)} 个面的几何参数变化"})
     if spec_changed:
@@ -339,6 +428,8 @@ def compare_snapshots(
             ],
         },
         "holes": hole_changes,
+        "affectedHoleIds": affected_hole_ids,
+        "affectedDimensions": affected_dimensions,
         "featuresAffected": features,
         "affectedViews": affected_views,
         "affectedOutputs": outputs,

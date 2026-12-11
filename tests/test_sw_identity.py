@@ -142,14 +142,21 @@ class FakeComponent:
 
 
 class FakeAssembly:
-    def __init__(self, components):
+    def __init__(self, components, path="E:/cad/sub.sldasm"):
         self.components = components
+        self.path = path
 
     def GetBodies2(self, body_type, visible_only):
         return []
 
     def GetComponents(self, top_level_only):
         return list(self.components)
+
+    def GetType(self):
+        return 2
+
+    def GetPathName(self):
+        return self.path
 
 
 def tri(*points):
