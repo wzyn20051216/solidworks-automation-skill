@@ -271,3 +271,23 @@ def test_compare_verification_mass_bounds():
 
     too_heavy = compare_verification({"mass_g": 900.0}, {"max_mass_g": 500.0})
     assert too_heavy["status"] == "warn"
+
+
+@pytest.mark.parametrize("bad_angle", ["ninety", [90]])
+def test_countersink_invalid_angle_reports_error(bad_angle):
+    """@brief 锥沉孔 angle 非数值时应返回结构化错误，而不是抛异常。"""
+    spec = minimal_spec(holes=[{
+        "id": "H1",
+        "type": "countersink",
+        "diameter": 6.6,
+        "position": [10, 10],
+        "countersink_diameter": 12,
+        "angle": bad_angle,
+    }])
+    result = validate_design_spec(spec)
+
+    assert result["status"] == "error"
+    assert any(
+        item["code"] == "SPEC_NUMBER_INVALID" and item["field"] == "holes[0].angle"
+        for item in result["errors"]
+    )

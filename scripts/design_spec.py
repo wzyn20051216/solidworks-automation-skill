@@ -273,7 +273,10 @@ def validate_design_spec(spec: Dict[str, Any]) -> Dict[str, Any]:
                     errors.append({"code": "SPEC_FIELD_MISSING", "message": f"锥沉孔必须给出 {key}", "field": f"{where}.{key}"})
                     continue
                 if key == "angle":
-                    entry[mm_key] = float(hole[key])
+                    try:
+                        entry[mm_key] = float(hole[key])
+                    except (TypeError, ValueError):
+                        errors.append({"code": "SPEC_NUMBER_INVALID", "message": f"{where}.angle 必须是数值", "field": f"{where}.angle"})
                 else:
                     try:
                         entry[mm_key] = round(_positive(hole[key], f"{where}.{key}") * scale, 6)
