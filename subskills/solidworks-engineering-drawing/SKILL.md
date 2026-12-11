@@ -53,5 +53,6 @@ metadata: { "openclaw": { "os": ["win32"], "requires": { "anyBins": ["python", "
 
 变更与身份工具（新增）：`scripts/sw_identity.py` 导出面 PID/曲面语义与逐面 GLB
 （应用预览点选）；`scripts/sw_change_guard.py` 建立模型+spec+交付物快照并做实体级
-变更影响分析；`scripts/drawing_diff.py` 对两版图纸结构做 Diff。画布直出的剖切线
+变更影响分析；`scripts/drawing_diff.py` 对两版图纸结构做 Diff；`scripts/sw_regen_guard.py`
+在模型变化时重生成图纸并产出结构/PDF Diff 与逐项复核包。画布直出的剖切线
 用 `lineMmLocal`、局部圆用 `centerMmLocal`（视图局部坐标，毫米）声明。
