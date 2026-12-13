@@ -134,6 +134,67 @@ def test_drawing_view_index_extracts_standard_and_auxiliary():
     assert index["details"][0]["baseView"] == "top"
 
 
+def spec_with_bindings():
+    spec = sample_spec()
+    spec["holeRequirements"] = [
+        {"id": "H1", "specification": "Ø8 通孔", "count": 1, "locationsMm": [[-30, 15]]},
+        {"id": "H2", "specification": "Ø4 通孔", "count": 1, "locationsMm": [[30, -10]]},
+    ]
+    spec["requiredDimensions"] = [
+        {"id": "D1", "kind": "diameter", "view": "front", "valueMm": 8, "positionMm": [200, 100],
+         "holeId": "H1", "target": {"kind": "circle", "centerMm": [-30, 15, 0], "radiusMm": 4}},
+        {"id": "D2", "kind": "diameter", "view": "front", "valueMm": 4, "positionMm": [220, 100],
+         "target": {"kind": "circle", "centerMm": [30, -10, 0], "radiusMm": 2}},
+    ]
+    return spec
+
+
+def test_hole_binding_maps_to_requirement_and_dimension(tmp_path):
+    before = snapshot(base_identity(), spec_with_bindings(), tmp_path)
+    changed = identity([
+        face("p1", "凸台-拉伸1", "plane"),
+        face("p2", "凸台-拉伸1", "plane"),
+        cylinder("h1", "凸台-拉伸1", [-30, 15, -6], 5),
+        cylinder("h2", "凸台-拉伸1", [30, -10, -6], 2),
+    ])
+    impact = guard.compare_snapshots(before, changed)
+    assert impact["affectedHoleIds"] == ["H1"]
+    assert [item["id"] for item in impact["affectedDimensions"]] == ["D1"]
+    assert impact["affectedDimensions"][0]["reason"] == "holeId"
+    assert "DIMENSIONS_AFFECTED" in {reason["code"] for reason in impact["reasons"]}
+
+
+def test_dimension_without_hole_id_is_not_claimed(tmp_path):
+    before = snapshot(base_identity(), spec_with_bindings(), tmp_path)
+    changed = identity([
+        face("p1", "凸台-拉伸1", "plane"),
+        face("p2", "凸台-拉伸1", "plane"),
+        cylinder("h1", "凸台-拉伸1", [-30, 15, -6], 4),
+        cylinder("h2", "凸台-拉伸1", [30, -10, -6], 3),
+    ])
+    impact = guard.compare_snapshots(before, changed)
+    assert impact["affectedHoleIds"] == ["H2"]
+    assert impact["affectedDimensions"] == []
+
+
+def test_spec_semantics_parses_diameter_and_bindings():
+    semantics = guard.spec_semantics(spec_with_bindings())
+    assert semantics["holes"][0]["diameterMm"] == 8
+    assert semantics["dimensions"][0]["holeId"] == "H1"
+    assert semantics["dimensions"][1]["holeId"] is None
+
+
+def test_native_dimension_validation_accepts_hole_id_binding():
+    from scripts.sw_drawing_native import validate_dimensions
+
+    row = {"id": "D1", "kind": "diameter", "view": "front", "valueMm": 8,
+           "positionMm": [200, 100], "holeId": "H1",
+           "target": {"kind": "circle", "centerMm": [-30, 15, 0], "radiusMm": 4}}
+    validate_dimensions([row])
+    with pytest.raises(ValueError):
+        validate_dimensions([{**row, "holeId": 123}])
+
+
 def test_renamed_model_uses_signature_matching_without_flood(tmp_path):
     before_identity = base_identity()
     before = guard.build_snapshot(before_identity, model_path=tmp_path / "old-name.sldprt")

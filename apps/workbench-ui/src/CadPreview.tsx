@@ -93,7 +93,7 @@ function manifestFromArtifact(artifact?: CadPreviewArtifact): PreviewManifest | 
 }
 
 /** @brief CAD 交付预览调度层，统一模型、DXF、图片和预览清单。 */
-export function CadPreview({ artifact }: { artifact?: CadPreviewArtifact }) {
+export function CadPreview({ artifact, onRegenerate }: { artifact?: CadPreviewArtifact; onRegenerate?: () => void }) {
   const actionsRef = useRef<PreviewActions | null>(null);
   const dxfActionsRef = useRef<PreviewActions | null>(null);
   const modelActionsRef = useRef<PreviewActions | null>(null);
@@ -310,6 +310,7 @@ export function CadPreview({ artifact }: { artifact?: CadPreviewArtifact }) {
               <div style={{ opacity: 0.8 }}>待更新交付物: {loaded.impact.affectedOutputs!.map((item) => item.path?.split(/[\\/]/).pop()).filter(Boolean).join("、")}</div>
             ) : null}
           </div>
+          {onRegenerate ? <button type="button" onClick={onRegenerate} style={{ whiteSpace: "nowrap" }}>重新生成受影响项</button> : null}
         </div>
       ) : null}
       {sectionResult ? (

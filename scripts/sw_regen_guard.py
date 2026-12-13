@@ -58,6 +58,9 @@ def build_review_package(
         if hole.get("moved"):
             items.append({"type": "hole_moved", "feature": hole.get("feature"),
                           "message": "孔位移动，复核定位尺寸与剖切线"})
+    for dimension in impact.get("affectedDimensions") or []:
+        items.append({"type": "dimension", "id": dimension.get("id"), "view": dimension.get("view"),
+                      "message": "孔变化影响该尺寸（holeId 绑定），复核数值与位置"})
     for change in (structure_diff or {}).get("changes") or []:
         items.append({"type": "structure", "change": change.get("kind"), "id": change.get("id"),
                       "message": "图纸结构变化，复核视图/尺寸/注释"})

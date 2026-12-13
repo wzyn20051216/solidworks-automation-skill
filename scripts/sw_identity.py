@@ -109,8 +109,73 @@ def _apply_matrix(matrix: list[float] | None, x: float, y: float, z: float) -> t
     )
 
 
+def _compose_matrix(parent: list[float] | None, child: list[float] | None) -> list[float] | None:
+    """@brief 组合组件变换：world = parent(child(x))。"""
+    if parent is None:
+        return child
+    if child is None:
+        return parent
+    a, b = parent, child
+    rotation = [
+        a[0] * b[0] + a[1] * b[3] + a[2] * b[6],
+        a[0] * b[1] + a[1] * b[4] + a[2] * b[7],
+        a[0] * b[2] + a[1] * b[5] + a[2] * b[8],
+        a[3] * b[0] + a[4] * b[3] + a[5] * b[6],
+        a[3] * b[1] + a[4] * b[4] + a[5] * b[7],
+        a[3] * b[2] + a[4] * b[5] + a[5] * b[8],
+        a[6] * b[0] + a[7] * b[3] + a[8] * b[6],
+        a[6] * b[1] + a[7] * b[4] + a[8] * b[7],
+        a[6] * b[2] + a[7] * b[5] + a[8] * b[8],
+    ]
+    translation = [
+        a[0] * b[9] + a[1] * b[10] + a[2] * b[11] + a[9],
+        a[3] * b[9] + a[4] * b[10] + a[5] * b[11] + a[10],
+        a[6] * b[9] + a[7] * b[10] + a[8] * b[11] + a[11],
+    ]
+    return rotation + translation
+
+
+def _walk_component_faces(
+    assembly_doc: Any,
+    parent_matrix: list[float] | None,
+    prefix: str,
+    depth: int,
+) -> Iterable[tuple[Any, Any, list[float] | None, str, str]]:
+    if depth > 4:
+        return
+    try:
+        components = get_com_member(assembly_doc, "GetComponents", False) or []
+    except Exception:
+        components = []
+    for component in components:
+        component_doc = get_com_member(component, "GetModelDoc2", default=None)
+        if component_doc is None:
+            continue
+        try:
+            doc_type = int(get_com_member(component_doc, "GetType", default=0))
+        except Exception:
+            continue
+        matrix = _compose_matrix(parent_matrix, _component_matrix(component))
+        name = prefix + str(get_com_member(component, "Name", default="") or "")
+        if doc_type == 2:
+            yield from _walk_component_faces(component_doc, matrix, name + "/", depth + 1)
+            continue
+        if doc_type != 1:
+            continue
+        path = str(get_com_member(component_doc, "GetPathName", default="") or "")
+        try:
+            component_bodies = get_com_member(component_doc, "GetBodies2", 0, True) or []
+        except Exception:
+            component_bodies = []
+        for body in component_bodies:
+            face = get_com_member(body, "GetFirstFace")
+            while face is not None:
+                yield component_doc, face, matrix, name, path
+                face = get_com_member(face, "GetNextFace")
+
+
 def _iter_face_sources(model: Any) -> Iterable[tuple[Any, Any, list[float] | None, str, str]]:
-    """@brief 零件直接取面；装配体遍历顶层零件组件并按组件变换输出。"""
+    """@brief 零件直接取面；装配体递归顶层/嵌套组件并按复合变换输出。"""
     try:
         bodies = get_com_member(model, "GetBodies2", 0, True) or []
     except Exception:
@@ -122,31 +187,7 @@ def _iter_face_sources(model: Any) -> Iterable[tuple[Any, Any, list[float] | Non
                 yield model, face, None, "", ""
                 face = get_com_member(face, "GetNextFace")
         return
-    try:
-        components = get_com_member(model, "GetComponents", False) or []
-    except Exception:
-        components = []
-    for component in components:
-        component_doc = get_com_member(component, "GetModelDoc2", default=None)
-        if component_doc is None:
-            continue
-        try:
-            if int(get_com_member(component_doc, "GetType", default=0)) != 1:
-                continue  # 嵌套装配体暂不支持，跳过
-        except Exception:
-            continue
-        matrix = _component_matrix(component)
-        name = str(get_com_member(component, "Name", default="") or "")
-        path = str(get_com_member(component_doc, "GetPathName", default="") or "")
-        try:
-            component_bodies = get_com_member(component_doc, "GetBodies2", 0, True) or []
-        except Exception:
-            component_bodies = []
-        for body in component_bodies:
-            face = get_com_member(body, "GetFirstFace")
-            while face is not None:
-                yield component_doc, face, matrix, name, path
-                face = get_com_member(face, "GetNextFace")
+    yield from _walk_component_faces(model, None, "", 0)
 
 
 def collect_identity(model: Any) -> dict[str, Any]:

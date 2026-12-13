@@ -118,7 +118,8 @@ Schema 与能力预检双重校验。
   （`<stem>.glb` + `<stem>.mapping.json`），供应用预览点选与身份追溯。
   装配体支持顶层零件组件：PID 来自组件文档，几何按组件变换（SW ArrayData：
   3x3 旋转 0..8 + 平移 9..11）变换到装配空间并记录 `component/componentPath`；
-  嵌套装配体暂跳过。SW2026 齿轮箱真机验证 4402 面 / 16 组件与包围盒一致。
+  嵌套装配体按组件复合变换递归展开（单测覆盖；真机样例无嵌套）。
+  SW2026 齿轮箱真机验证 4402 面 / 16 组件与包围盒一致。
   真机契约：PID 在 `ForceRebuild3`、参数修改与保存重开后稳定；基线必须在最终路径
   重开后的文档上采集（SaveAs 到新路径后需关闭重开）；网格 `GetTessTriangles(True)`
   为米制。
@@ -136,8 +137,14 @@ Schema 与能力预检双重校验。
   `.sldprt/.sldasm` 产物时自动调用（`CAD_STUDIO_IDENTITY_PREVIEW=0` 可关闭；
   任务级 `uiConfig.identityPreview=false` / `identityPreviewMaxParts` 覆盖默认；失败只记风险）。
 - `scripts/sw_regen_guard.py`：变更闭环——快照对比 →（仅模型变化时）重生成图纸 →
-  结构 Diff + PDF Diff → 生成 `*.review.json` 逐项复核包与 `*.snapshot.next.json`
-  新基线。复核包不会自动通过 Reviewer Gate，必须人工确认后才能交付。
+  结构 Diff + PDF Diff（像素 + 文字层）→ 生成 `*.review.json` 逐项复核包与
+  `*.snapshot.next.json` 新基线。复核包不会自动通过 Reviewer Gate，必须人工确认后
+  才能交付。模型改名/另存会报 `MODEL_PATH_CHANGED` 并按几何签名匹配，不会全量误报。
+- **尺寸精确绑定**：`requiredDimensions[]` 可声明 `holeId`；快照固化
+  `holeRequirements`（id/直径/位置）与尺寸语义，孔变化按 XY/直径匹配孔 ID，输出
+  `affectedHoleIds` / `affectedDimensions`（reason=`holeId`）并进入复核包；未声明
+  `holeId` 的尺寸仍按视图级提示。应用预览的变更面板提供“重新生成受影响项”按钮，
+  通过本地 Agent 任务执行 `sw_regen_guard.py`。
 
 ### 设置视图比例
 
