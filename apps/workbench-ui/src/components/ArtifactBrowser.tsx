@@ -7,10 +7,11 @@ type ArtifactBrowserProps = {
   selected?: ArtifactRecord;
   onSelect: (path?: string) => void;
   showPreview?: boolean;
+  onRegenerate?: () => void;
 };
 
 /** @brief 展示真实交付文件并为支持格式提供预览。 */
-export function ArtifactBrowser({ artifacts, selected, onSelect, showPreview = true }: ArtifactBrowserProps) {
+export function ArtifactBrowser({ artifacts, selected, onSelect, showPreview = true, onRegenerate }: ArtifactBrowserProps) {
   return (
     <div className="artifact-list delivery-artifacts">
       {artifacts.length ? artifacts.map((artifact, index) => (
@@ -33,7 +34,7 @@ export function ArtifactBrowser({ artifacts, selected, onSelect, showPreview = t
           <p>先让 AI 完成建模、出图或转换任务，交付中心会读取真实输出物。</p>
         </div>
       )}
-      {showPreview ? <CadPreview artifact={selected} /> : null}
+      {showPreview ? <CadPreview artifact={selected} onRegenerate={onRegenerate} /> : null}
     </div>
   );
 }

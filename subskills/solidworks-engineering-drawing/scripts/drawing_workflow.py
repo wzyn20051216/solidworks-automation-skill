@@ -2328,24 +2328,32 @@ def create_auxiliary_views(drawing_model, spec, layout, view_objects):
         # 视图草图的变换包含父视图的原点和比例。
         sheet_to_sketch = _sheet_to_sketch(base_view)
         if kind == "sections":
-            line_mm = row.get("lineMm")
-            if line_mm is None:
-                x_mm = (base_box["left"] + base_box["right"]) * 500.0
-                line_mm = [x_mm, (base_box["bottom"] - gap) * 1000.0, x_mm, (base_box["top"] + gap) * 1000.0]
-                derived["lineMm"] = "vertical_through_base_center"
+            local_line = row.get("lineMmLocal")
+            if local_line is not None:
+                # 画布直出的视图局部坐标（原点=视图中心），无需按基础视图中心换算
+                line_local = [float(value) / 1000.0 for value in local_line]
+                derived["lineMmLocal"] = "explicit_view_local"
+            else:
+                line_mm = row.get("lineMm")
+                if line_mm is None:
+                    x_mm = (base_box["left"] + base_box["right"]) * 500.0
+                    line_mm = [x_mm, (base_box["bottom"] - gap) * 1000.0, x_mm, (base_box["top"] + gap) * 1000.0]
+                    derived["lineMm"] = "vertical_through_base_center"
+                # 图纸毫米坐标经父视图的实际变换（含原点与比例）换算为视图局部坐标。
+                x1, y1, x2, y2 = (float(value) / 1000.0 for value in line_mm)
+                start = _mapped_point((x1, y1, 0.0), sheet_to_sketch)
+                end = _mapped_point((x2, y2, 0.0), sheet_to_sketch)
+                line_local = [start[0], start[1], end[0], end[1]]
             size = (base_box["right"] - base_box["left"], base_box["top"] - base_box["bottom"])
             position_mm = row.get("positionMm")
             if position_mm is None:
                 placement, cx, cy = _pick_auxiliary_position(base_box, size, working, others, gap)
                 position_mm = [cx * 1000.0, cy * 1000.0]
                 derived["positionMm"] = placement
-            x1, y1, x2, y2 = (float(value) / 1000.0 for value in line_mm)
-            start = _mapped_point((x1, y1, 0.0), sheet_to_sketch)
-            end = _mapped_point((x2, y2, 0.0), sheet_to_sketch)
             view = create_section_view(
                 drawing_model,
                 base_name,
-                (*start[:2], *end[:2]),
+                line_local,
                 position_m=[float(value) / 1000.0 for value in position_mm],
                 label=label,
                 flip=bool(row.get("flip")),
@@ -2356,10 +2364,19 @@ def create_auxiliary_views(drawing_model, spec, layout, view_objects):
             if radius_mm is None:
                 radius_mm = max(2.0, min(10.0, min(base_box["right"] - base_box["left"], base_box["top"] - base_box["bottom"]) * 1000.0 * 0.2))
                 derived["radiusMm"] = "auto_20_percent_of_base"
-            center_mm = row.get("centerMm")
-            if center_mm is None:
-                center_mm = [(base_box["left"] + base_box["right"]) * 500.0, (base_box["bottom"] + base_box["top"]) * 500.0]
-                derived["centerMm"] = "base_center"
+            local_center = row.get("centerMmLocal")
+            if local_center is not None:
+                center_local = [float(local_center[0]) / 1000.0, float(local_center[1]) / 1000.0]
+                derived["centerMmLocal"] = "explicit_view_local"
+            else:
+                center_mm = row.get("centerMm")
+                if center_mm is None:
+                    center_mm = [(base_box["left"] + base_box["right"]) * 500.0, (base_box["bottom"] + base_box["top"]) * 500.0]
+                    derived["centerMm"] = "base_center"
+                # 图纸毫米坐标经父视图的实际变换（含原点与比例）换算为视图局部坐标。
+                x, y = (float(value) / 1000.0 for value in center_mm)
+                center = _mapped_point((x, y, 0.0), sheet_to_sketch)
+                center_local = [center[0], center[1]]
             numerator, denominator = _scale_value(row.get("scale", "2:1"))
             scale_factor = numerator / denominator
             radius_m = float(radius_mm) / 1000.0 * sheet_to_sketch[12]
@@ -2370,12 +2387,10 @@ def create_auxiliary_views(drawing_model, spec, layout, view_objects):
                 placement, cx, cy = _pick_auxiliary_position(base_box, size, working, others, gap)
                 position_mm = [cx * 1000.0, cy * 1000.0]
                 derived["positionMm"] = placement
-            x, y = (float(value) / 1000.0 for value in center_mm)
-            center = _mapped_point((x, y, 0.0), sheet_to_sketch)
             view = create_detail_view(
                 drawing_model,
                 base_name,
-                center[:2],
+                center_local,
                 radius_m,
                 position_m=[float(value) / 1000.0 for value in position_mm],
                 label=label,
@@ -2400,8 +2415,8 @@ def _validate_auxiliary_view_requests(views, standard_keys):
     issues = []
     seen = set()
     definitions = {
-        "sections": ({"id", "baseView", "label", "positionMm", "lineMm", "flip", "notAligned"}, "剖视"),
-        "details": ({"id", "baseView", "label", "positionMm", "centerMm", "radiusMm", "scale", "style", "showType"}, "局部视图"),
+        "sections": ({"id", "baseView", "label", "positionMm", "lineMm", "lineMmLocal", "flip", "notAligned"}, "剖视"),
+        "details": ({"id", "baseView", "label", "positionMm", "centerMm", "centerMmLocal", "radiusMm", "scale", "style", "showType"}, "局部视图"),
     }
     for kind, (fields, label) in definitions.items():
         rows = views.get(kind)

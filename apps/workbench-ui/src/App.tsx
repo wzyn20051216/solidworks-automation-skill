@@ -1857,6 +1857,15 @@ function App() {
     setWindowHint(`已清理 ${targets.length} 条终态任务记录，CAD 交付文件保持不变`);
   }
 
+  function enqueueRegenerateTask() {
+    if (submissionKind) return;
+    const nextConfig = {
+      ...codexConfig,
+      objective: "读取当前项目的变更快照与影响结果（change/*.snapshot.json、*.impact.json；缺失时运行 scripts/sw_change_guard.py 生成），使用 scripts/sw_regen_guard.py 重生成受影响图纸并导出 review.json；逐项报告孔、尺寸、结构与 PDF 像素/文字差异，复核通过前不得标记交付完成。",
+    } satisfies CodexConfig;
+    void enqueueCodexTaskWithConfig(nextConfig);
+  }
+
   function enqueueDeliveryTask() {
     if (resultJob && blockOutdatedJobAction(resultJob.id)) return;
     const nextConfig = {
@@ -2818,7 +2827,7 @@ function App() {
           {selectedPreviewArtifact ? (
             <section className="delivery-preview-stage">
               <div className="delivery-section-heading"><strong>{resultInputChange ? "历史产物预览" : "当前预览"}</strong><span>{selectedPreviewArtifact.path?.split(/[\\/]/).pop()}</span></div>
-              <ArtifactBrowser artifacts={[]} selected={selectedPreviewArtifact} onSelect={setSelectedPreviewArtifactPath} />
+              <ArtifactBrowser artifacts={[]} selected={selectedPreviewArtifact} onSelect={setSelectedPreviewArtifactPath} onRegenerate={enqueueRegenerateTask} />
             </section>
           ) : null}
           <div className="delivery-groups">
