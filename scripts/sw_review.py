@@ -399,8 +399,11 @@ def inspect_pdf_text_layout(path, *, maximum_spans=20000, minimum_overlap_area_p
                                 continue
                             record = {
                                 "page": page_index + 1,
+                                "spanIndex": len(page_spans),
                                 "text": text,
                                 "bboxPt": [float(value) for value in box],
+                                "originPt": list(span.get("origin") or []),
+                                "direction": list(line.get("dir") or []),
                                 "font": str(span.get("font") or ""),
                                 "fontSizePt": float(span.get("size") or 0.0),
                                 "dimensionCandidate": bool(_PDF_DIMENSION_TEXT.search(text)),
@@ -438,7 +441,10 @@ def inspect_pdf_text_layout(path, *, maximum_spans=20000, minimum_overlap_area_p
                         "page": page["page"],
                         "firstText": other["text"],
                         "secondText": current["text"],
+                        "firstSpanIndex": other["spanIndex"],
+                        "secondSpanIndex": current["spanIndex"],
                         "intersectionAreaPt2": area,
+                        "intersectionHeightPt": height,
                         "confirmedGeometryOverlap": True,
                         "confirmedVisualDefect": False,
                         "evidenceSource": "pdf_vector_text_bbox",

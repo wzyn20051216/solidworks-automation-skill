@@ -82,8 +82,7 @@ SW2026 真机确认的三条硬约束：
    `False`，须先 `ClearSelection2(True)`，再对 `CreateLine`/`CreateCircleByRadius`
    返回的实体调用 `Select4(False, callout)`（选中类型 10，名称“直线1/圆弧1”）。
 3. **草图坐标是视图局部坐标**（原点为视图中心），不是图纸坐标；`positionMm`
-   才是图纸坐标。`create_auxiliary_views` 会用基础视图包围盒中心把
-   `lineMm/centerMm` 从图纸坐标换算为视图局部坐标。
+   才是图纸坐标。`create_auxiliary_views` 按父视图草图的实际坐标变换和比例，将 `lineMm/centerMm/radiusMm` 换算为视图局部尺寸。
 
 剖视 `options` 位：`1=不旋转对齐`、`2=偏移剖`、`4=反向`；`CreateSectionViewAt5`
 共 7 个参数，`CreateDetailViewAt4` 共 12 个参数。两者都必须回读 `IView.Type`

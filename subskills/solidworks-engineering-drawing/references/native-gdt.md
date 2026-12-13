@@ -60,7 +60,7 @@ python scripts/sw_gdt_copy.py --source C:\work\plate.slddrw --plan C:\work\gdt-p
 python scripts/sw_drawing_package.py --spec C:\work\drawing.json --output-dir C:\work\delivery
 ```
 
-原生路径要求 SW2026、毫米单位的单零件、明确 `modelSizeMm` 与已保存源模型；
+原生路径要求 SW2026 和毫米单位的已保存单零件。省略 `modelSizeMm` 时按 [出图参考](drawing.md) 回读源模型外形。
 图幅可选 A4/A3/A2/A1/A0；本轮真机覆盖 A3 和 A2，其余图幅尚未逐一实测。
 `templateCandidates` 提供与图幅和标准一致的本机图框候选，缺失时明确阻断。
 源模型和依赖只读打开，逐一记录并核对哈希。

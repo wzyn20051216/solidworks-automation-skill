@@ -3630,7 +3630,7 @@ def _drawing_report_path(output_dir: Path, basename: str) -> Path:
     },
 )
 def solidworks_generate_drawing(params: SolidWorksGenerateDrawingInput) -> str:
-    """按 DrawingSpec 自动创建工程图、原生尺寸/基本尺寸、基准及单框/复合 GD&T（公共基准、投影公差带、轮廓偏置、CZ/SZ），保存重开核验并导出 PDF、预览和审视报告（原生标注限 SW2026，设计公差须明确）。"""
+    """按 DrawingSpec 创建并重开核验工程图，导出 PDF、预览和审视报告。零件省略 modelSizeMm 时从源模型回读。SW2026 单零件可设置 views.front.orientation=auto，并用 views.sections / views.details 指定直线全剖、圆形局部放大的父视图和坐标。支持原生尺寸/基本尺寸、基准及单框/复合 GD&T（公共基准、投影公差带、轮廓偏置、CZ/SZ），原生标注限 SW2026，设计公差须明确。孔向导盲孔、贯穿柱形沉孔和直盲槽可生成原生标注及单个圆孔基准边定位。"""
 
     def op():
         return drawing_generate_package(params.spec_path, params.output_dir, params.drawing_filename, overwrite=params.overwrite)

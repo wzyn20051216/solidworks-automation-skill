@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from scripts.drawing_spec import validate_drawing_spec
 from scripts.sw_drawing import add_note, generate_drawing_from_spec, plan_standard_view_layout, validate_generic_drawing_generation
 from scripts.sw_drawing_review import review_drawing_artifacts
@@ -79,9 +81,18 @@ def test_drawing_spec_rejects_schema_shape_errors_and_unknown_fields():
     assert sum(item["code"] == "DRAWING_SPEC_SCHEMA_INVALID" for item in result["issues"]) >= 2
 
 
-def test_model_size_is_a_schema_required_field():
-    """@brief 布局所需外形尺寸必须在正式 Schema 层阻断，而非运行到 COM 后才失败。"""
+def test_part_spec_can_defer_model_size_to_the_managed_package():
     payload = _spec()
+    payload.pop("modelSizeMm")
+
+    result = validate_drawing_spec(payload)
+    assert result["status"] == "pass"
+    assert "modelSizeMm" not in result["spec"]
+
+
+@pytest.mark.parametrize("document_type", ["assembly", "sheet_metal"])
+def test_assembly_and_sheet_metal_still_require_model_size(document_type):
+    payload = _spec(documentType=document_type, bom={"required": False})
     payload.pop("modelSizeMm")
 
     result = validate_drawing_spec(payload)
@@ -109,6 +120,19 @@ def test_requested_scale_is_applied_only_when_it_fits_sheet():
     assert accepted["scale_ratio"] == [1, 1]
     assert rejected["status"] == "blocked"
     assert rejected["error_code"] == "DRAWING_SCALE_DOES_NOT_FIT"
+
+
+def test_annotation_clearance_changes_fit_without_moving_title_block():
+    model_size = (0.12, 0.08, 0.01)
+    tight_layout = plan_standard_view_layout(model_size, paper_size="A3", projection="first_angle")
+    layout = plan_standard_view_layout(
+        model_size, paper_size="A3", projection="first_angle", annotation_clearance_m=0.020,
+    )
+    assert tight_layout["scale_ratio"] == [2, 1]
+    assert layout["scale_ratio"] == [1, 1]
+    assert layout["title_block_box"] == tight_layout["title_block_box"]
+    assert layout["working_area"]["bottom"] > tight_layout["working_area"]["bottom"]
+    assert layout["working_area"]["top"] < tight_layout["working_area"]["top"]
 
 
 def test_generic_generator_blocks_unsupported_spec_before_com_mutation():
@@ -140,13 +164,14 @@ def test_generic_generator_blocks_unsupported_spec_before_com_mutation():
     }
 
 
-def test_reviewer_flags_requested_detail_view_that_is_not_in_structure():
+@pytest.mark.parametrize("section", [{"id": "A-A"}, {"id": "SEC-A", "baseView": "front", "label": "A"}])
+def test_reviewer_flags_requested_detail_view_that_is_not_in_structure(section):
     """@brief 自定义工作流生成了剖视图但漏掉局部视图时，审查器必须明确指出。"""
     payload = _spec(views={
         "front": {},
         "top": {},
         "right": {},
-        "sections": [{"id": "A-A"}],
+        "sections": [section],
         "details": [{"id": "DETAIL-F"}],
     })
     structure = {

@@ -4,10 +4,10 @@
 
 - `SetupSheet6`、`NewSheet4`
 - `CreateFirstAngleViews2`、`Create3rdAngleViews2`
-- `CreateDrawViewFromModelView3`
+- `GetModelViewNames`、`CreateDrawViewFromModelView3`、`CreateUnfoldedViewAt3`
 - `InsertModelAnnotations3/4`
 - `InsertBomTable4`
-- `CreateSectionViewAt5`、`CreateDetailViewAt4`
+- `CreateSectionViewAt5`、`CreateDetailViewAt4`、`GetLineInfo`、`GetProfileItems`
 - `InsertDatumTag2`、`InsertSurfaceFinishSymbol3`、`InsertWeldSymbol`
 
 保留最小验证脚本，检查对象返回、保存、导出和再次读取结果。

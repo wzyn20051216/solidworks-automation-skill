@@ -359,11 +359,12 @@ def _view_report(spec: Mapping[str, Any], structure: Mapping[str, Any]) -> dict[
             continue
         match = next((
             index for index, view in enumerate(actual)
-            if index not in used and name in {
-                _canonical_view_name(view.get("semantic_view")),
+            if index not in used and name in ({
+                _canonical_view_name(view.get("semantic_view"))
+            } if view.get("semantic_view") else {
                 _canonical_view_name(view.get("orientation")),
                 _canonical_view_name(view.get("name")),
-            }
+            })
         ), None)
         if match is not None:
             used.add(match)
@@ -372,7 +373,7 @@ def _view_report(spec: Mapping[str, Any], structure: Mapping[str, Any]) -> dict[
     for collection_name, expected_type, kind in (("sections", 2, "section"), ("details", 3, "detail")):
         for requirement_index, requirement in enumerate(requested.get(collection_name) or []):
             label = _view_requirement_label(requirement, f"{kind}-{requirement_index + 1}")
-            expected = _normalise_token(label)
+            expected = _normalise_token(requirement.get("label") or label)
             candidates = []
             for index, view in enumerate(actual):
                 if index in used:
@@ -381,10 +382,17 @@ def _view_report(spec: Mapping[str, Any], structure: Mapping[str, Any]) -> dict[
                 semantic_kind = _normalise_token(view.get("kind") or view.get("semantic_kind"))
                 if view_type != expected_type and semantic_kind != kind:
                     continue
-                actual_label = _normalise_token(view.get("spec_id") or view.get("label") or view.get("name"))
-                if not expected or expected == actual_label or expected in actual_label:
+                if "parentView" in requirement:
+                    from scripts.sw_drawing_views import derived_view_matches
+                    evidence = view.get("derivedView") or {}
+                    if (view_type == expected_type and evidence.get("parentRole") == requirement["parentView"]
+                            and derived_view_matches(evidence, requirement, kind)):
+                        candidates.append(index)
+                    continue
+                actual_label = _normalise_token(view.get("label") or view.get("name"))
+                if not expected or expected in actual_label or _normalise_token(view.get("spec_id")) == _normalise_token(label):
                     candidates.append(index)
-            match = candidates[0] if candidates else None
+            match = candidates[0] if candidates and ("parentView" not in requirement or len(candidates) == 1) else None
             if match is not None:
                 used.add(match)
             checks.append({"id": label, "kind": kind, "passed": match is not None, "matched_view_index": match})
@@ -470,6 +478,19 @@ def _professional_annotation_report(spec: Mapping[str, Any], structure: Mapping[
                         matched.append(record)
                 # 不能把重复 ID 的多项实体截断为一次成功。
                 if len(matched) != expected_count:
+                    matched = []
+            elif request_key == "holeCallouts" and "featureName" in requirement:
+                matched = [record for record in candidates
+                           if record.get("id") == requirement["id"]
+                           and (record.get("source_feature") or {}).get("name") == requirement["featureName"]
+                           and record.get("rendered_text_parts")]
+                for location in requirement.get("locations") or []:
+                    dimensions = [row for row in structure.get("dimensions") or []
+                                  if row.get("id") == location["id"] and row.get("kind") == "linear"
+                                  and _dimension_view(row) == expected_view]
+                    if len(dimensions) != 1:
+                        matched = []
+                if len(matched) != 1:
                     matched = []
             elif request_key in {"centerMarks", "centerLines"}:
                 matched = candidates[:expected_count]
@@ -578,6 +599,49 @@ def _boxes_overlap(first: Mapping[str, float], second: Mapping[str, float]) -> b
     )
 
 
+def _match_dimension_pdf_spans(parts, spans, unavailable, page_size, sheet_size, tolerance_pt):
+    page_width, page_height = page_size
+    width_m, height_m = sheet_size
+    matches = []
+    reserved = set(unavailable)
+    for part in parts:
+        position = part.get("position_m") or []
+        if len(position) < 2:
+            return []
+        try:
+            expected_x = float(position[0]) / width_m * page_width
+            expected_y = page_height - float(position[1]) / height_m * page_height
+        except (TypeError, ValueError):
+            return []
+        expected_text = " ".join(str(part.get("text") or "").split()).casefold()
+        candidates = []
+        for index, span in enumerate(spans):
+            if index in reserved:
+                continue
+            if expected_text:
+                if " ".join(span["text"].split()).casefold() != expected_text:
+                    continue
+            elif not span.get("dimensionCandidate"):
+                continue
+            left, top, right, bottom = (float(value) for value in span["bboxPt"])
+            if expected_text:
+                # 原生显示数据给出文字起点，PDF 文字框包含基线两侧的字形。
+                dx = max(left - expected_x, expected_x - right, 0)
+                dy = max(top - expected_y, expected_y - bottom, 0)
+            else:
+                dx = (left + right) / 2.0 - expected_x
+                dy = (top + bottom) / 2.0 - expected_y
+            distance = math.hypot(dx, dy)
+            if distance <= tolerance_pt:
+                candidates.append((distance, index, span))
+        if not candidates:
+            return []
+        match = min(candidates, key=lambda item: item[0])
+        matches.append(match)
+        reserved.add(match[1])
+    return matches
+
+
 def inspect_pdf_dimension_rendering(
     pdf_path: str | Path,
     structure: Mapping[str, Any],
@@ -622,13 +686,10 @@ def inspect_pdf_dimension_rendering(
         return base
 
     sheet_order = {str(name): index for index, name in enumerate(structure.get("sheets") or [])}
-    used = set()
+    used = {}
     for index, dimension in enumerate(dimensions):
         evidence = dimension.get("box_evidence") or {}
-        position = evidence.get("position_m") or []
-        if len(position) < 2:
-            base["unmatched_dimension_indexes"].append(index)
-            continue
+        parts = dimension.get("hole_callout_text_parts") or [{"position_m": evidence.get("position_m")}]
         page_index = sheet_order.get(str(dimension.get("sheet") or ""), 0)
         if page_index >= len(pages):
             base["unmatched_dimension_indexes"].append(index)
@@ -636,34 +697,24 @@ def inspect_pdf_dimension_rendering(
         page = pages[page_index]
         page_width = float(page["widthPt"])
         page_height = float(page["heightPt"])
-        try:
-            expected_x = float(position[0]) / width_m * page_width
-            expected_y = page_height - float(position[1]) / height_m * page_height
-        except (TypeError, ValueError):
-            base["unmatched_dimension_indexes"].append(index)
-            continue
         tolerance_pt = tolerance_m / min(width_m / page_width, height_m / page_height)
-        candidates = []
-        for candidate_index, span in enumerate(page.get("textSpans") or []):
-            if (page_index, candidate_index) in used or not span.get("dimensionCandidate"):
-                continue
-            left, top, right, bottom = (float(value) for value in span["bboxPt"])
-            center_x = (left + right) / 2.0
-            center_y = (top + bottom) / 2.0
-            distance = math.hypot(center_x - expected_x, center_y - expected_y)
-            if distance <= tolerance_pt:
-                candidates.append((distance, candidate_index, span))
-        if not candidates:
+        unavailable = used.setdefault(page_index, set())
+        matches = _match_dimension_pdf_spans(parts, page.get("textSpans") or [], unavailable,
+                                           (page_width, page_height), (width_m, height_m), tolerance_pt)
+        if not matches:
             base["unmatched_dimension_indexes"].append(index)
             continue
-        _, candidate_index, span = min(candidates, key=lambda item: item[0])
-        used.add((page_index, candidate_index))
-        left, top, right, bottom = (float(value) for value in span["bboxPt"])
+        unavailable.update(item[1] for item in matches)
+        boxes = [item[2]["bboxPt"] for item in matches]
+        left = min(box[0] for box in boxes)
+        top = min(box[1] for box in boxes)
+        right = max(box[2] for box in boxes)
+        bottom = max(box[3] for box in boxes)
         base["matched"].append({
             "dimension_index": index,
             "dimension_name": str(dimension.get("name") or ""),
             "page": page_index + 1,
-            "text": span["text"],
+            "text": "\n".join(item[2]["text"] for item in matches),
             "bbox_pt": [left, top, right, bottom],
             "box_m": {
                 "left": left / page_width * width_m,
@@ -671,8 +722,10 @@ def inspect_pdf_dimension_rendering(
                 "right": right / page_width * width_m,
                 "top": (page_height - top) / page_height * height_m,
             },
-            "distance_to_com_position_pt": round(min(candidates, key=lambda item: item[0])[0], 6),
+            "distance_to_com_position_pt": round(max(item[0] for item in matches), 6),
         })
+        if dimension.get("hole_callout_text_parts"):
+            base["matched"][-1]["native_callout_span_indexes"] = [item[1] for item in matches]
     for current_index, current in enumerate(base["matched"]):
         for other in base["matched"][current_index + 1:]:
             if current["page"] == other["page"] and _boxes_overlap(
@@ -687,6 +740,34 @@ def inspect_pdf_dimension_rendering(
     else:
         base.update({"status": "pass", "error_code": None, "manual_review_required": False, "pdf": pdf})
     return base
+
+
+def _review_pdf_text_overlaps(pdf, rendering):
+    """保留实际碰撞，以及同一原生标注相邻行的字体外框接触证据。"""
+    owners = {(match["page"], index): match["dimension_index"]
+              for match in rendering.get("matched", []) for index in match.get("native_callout_span_indexes", [])}
+    if not owners or not pdf.get("overlaps"):
+        return pdf
+    spans = {(page["page"], index): span
+             for page in pdf.get("pages", []) for index, span in enumerate(page.get("textSpans", []))}
+    overlaps, font_contacts = [], []
+    for entry in pdf["overlaps"]:
+        first = entry["page"], entry.get("firstSpanIndex")
+        second = entry["page"], entry.get("secondSpanIndex")
+        # 只有同一原生标注的不同文字行才允许 PDF 字体外框发生半点以内的接触。
+        if first in owners and owners[first] == owners.get(second) and entry.get("intersectionHeightPt", math.inf) <= 0.5:
+            a, b = spans[first], spans[second]
+            p, q = a.get("originPt") or [], b.get("originPt") or []
+            size = max(a.get("fontSizePt", 0), b.get("fontSizePt", 0))
+            if (list(a.get("direction", [])) == list(b.get("direction", [])) == [1.0, 0.0]
+                    and len(p) == len(q) == 2 and size > 0 and abs(p[1] - q[1]) >= size - 0.5):
+                font_contacts.append(entry)
+                continue
+        overlaps.append(entry)
+    error_code = pdf.get("error_code")
+    if not overlaps and error_code == "DRAWING_PDF_TEXT_OVERLAP_RISK":
+        error_code = None
+    return {**pdf, "overlaps": overlaps, "native_callout_font_contacts": font_contacts, "error_code": error_code}
 
 
 def _with_rendered_dimension_boxes(structure: Mapping[str, Any], rendering: Mapping[str, Any]) -> dict[str, Any]:
@@ -754,6 +835,7 @@ def review_drawing_artifacts(
     pdf_path: str | Path | None = None,
     preview_evidence: list[Mapping[str, Any]] | None = None,
     model_evidence: Mapping[str, Any] | None = None,
+    derived_dimensions: list[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """@brief 结合规格、COM结构、PDF文字和预览证据审视工程图。"""
     validation = validate_drawing_spec(spec_source)
@@ -788,7 +870,8 @@ def review_drawing_artifacts(
     checks.extend(layout.get("checks") or [])
     findings.extend(layout.get("findings") or [])
     view_report = _view_report(spec, reviewed_structure)
-    dimension_report = _required_dimension_report(spec, reviewed_structure)
+    expected_dimensions = [*(spec.get("requiredDimensions") or []), *(derived_dimensions or [])]
+    dimension_report = _required_dimension_report({**spec, "requiredDimensions": expected_dimensions}, reviewed_structure)
     hole_report = _hole_report(spec, model_evidence)
     professional_annotation_report = _professional_annotation_report(spec, reviewed_structure)
     checks.append(_check("drawing-required-views", view_report["status"], f"必需视图 {view_report['required_count']} 项，缺失 {len(view_report['missing'])} 项", missing=view_report["missing"]))
@@ -800,7 +883,9 @@ def review_drawing_artifacts(
         f"专业标注 {professional_annotation_report['required_count']} 项，缺失 {len(professional_annotation_report['missing'])} 项",
         missing=professional_annotation_report["missing"],
     ))
-    model_dimensions_requested = bool(spec.get("insertModelDimensions", True))
+    model_dimensions_requested = bool(spec.get("insertModelDimensions", True)) and not any(
+        "featureName" in item for item in (spec.get("professionalAnnotations") or {}).get("holeCallouts", [])
+    )
     model_dimension_status = "pass"
     if model_dimensions_requested and not structure.get("dimensions") and not spec.get("requiredDimensions"):
         model_dimension_status = "fail"
@@ -871,7 +956,9 @@ def review_drawing_artifacts(
 
     pdf_report = None
     if pdf_path:
-        pdf_report = inspect_pdf_text_layout(pdf_path)
+        pdf_report = _review_pdf_text_overlaps(
+            pdf_dimension_rendering.get("pdf") or inspect_pdf_text_layout(pdf_path), pdf_dimension_rendering,
+        )
         checks.append(_check("drawing-pdf-text-layout", "warning" if pdf_report.get("overlaps") or pdf_report.get("status") == "blocked" else "pass", pdf_report.get("message", "PDF文字边界已检查")))
         if pdf_report.get("overlaps"):
             findings.append({"code": "DRAWING_PDF_TEXT_OVERLAP_RISK", "severity": "fail", "overlaps": pdf_report["overlaps"]})

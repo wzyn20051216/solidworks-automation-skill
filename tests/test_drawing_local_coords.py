@@ -10,6 +10,17 @@ sys.path.insert(0, str(ROOT / "subskills" / "solidworks-engineering-drawing" / "
 import drawing_workflow as wf  # noqa: E402
 
 
+class FakeTransform:
+    # IMathTransform.ArrayData：前 9 项旋转、9..11 平移、12 比例。
+    def __init__(self, tx=0.0, ty=0.0, scale=1.0):
+        self.ArrayData = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, tx, ty, 0.0, scale, 0.0, 0.0, 0.0]
+
+
+class FakeSketch:
+    def __init__(self, transform):
+        self.ModelToSketchTransform = transform
+
+
 class FakeView:
     Name = "工程图视图1"
 
@@ -19,6 +30,12 @@ class FakeView:
 
     def GetOutline(self):
         return dict(self._box)
+
+    def GetSketch(self):
+        # 1:1 视图的草图原点在视图中心：图纸坐标减去中心即视图局部坐标。
+        cx = (self._box["left"] + self._box["right"]) * 0.5
+        cy = (self._box["bottom"] + self._box["top"]) * 0.5
+        return FakeSketch(FakeTransform(tx=-cx, ty=-cy))
 
 
 def layout():
