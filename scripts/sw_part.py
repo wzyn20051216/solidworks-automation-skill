@@ -607,10 +607,12 @@ def sketch_polygon(model, cx, cy, radius, sides=6):
 
 
 def sketch_slot(model, x1, y1, x2, y2, radius):
-    """画槽口"""
+    """画槽口；radius 为槽端半径，槽总宽为 2 * radius。"""
+    # CreateSketchSlot 的 Width 参数接收槽总宽；传半径会得到一半宽度和一半端部半径。
+    width = radius * 2.0
     return model.SketchManager.CreateSketchSlot(
         0,  # swSketchSlotCreationType_e: 0=Straight
-        radius, radius,  # 宽度
+        width, width,  # 宽度（总宽 = 2 * radius）
         x1, y1, 0,
         x2, y2, 0,
         0, 0, 0,
