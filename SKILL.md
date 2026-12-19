@@ -49,13 +49,14 @@ python SKILL_DIR/scripts/cad_studio.py doctor
 - 需要链轮外观或几何演示时，读取 `references/sprocket.md` 并使用 `scripts/sw_sprocket.py` 在新建空零件中创建近似实体；此模型未验证链条啮合或制造要求，不能作为生产级标准链轮。
 - 需要开放端等螺距圆线弹簧实体时，读取 `references/spring.md` 并使用 `scripts/sw_spring.py`；输入高度是螺旋中心线轴向行程而非实体自由高度，材料、端部和工程性能必须复核。
 - 无头写入使用 `scripts/headless_cad_writer.py`；OCCT/OCP 隔离进程真实写入 STEP、IGES、BREP、STL、OBJ、GLB，二维后端写入 DXF、SVG、PDF、PNG，并生成几何与 SHA-256 证据。
+- DWG/DXF 转三维前，先按 [工业图纸预检与验收](references/industrial-modeling.md) 核对比例、剖视与抽芯方向。预检为 `review_required` 时先分解结构并请工程师确认。批量草图和四视图 PNG 也见该指南。
 - DXF 交付会额外生成 `preview_scene`；已有 DXF 可通过 `python scripts/cad_studio.py preview-dxf --input drawing.dxf --output drawing.scene.json` 或 MCP `cadstudio_build_dxf_preview_scene` 转成受限 PreviewScene。该命令只读白名单实体并拒绝覆盖旧文件。
 - OCCT 当前覆盖盒体、圆柱、布尔合并、圆柱孔切除、直纹/受限平滑 Loft、直线/单圆弧 Sweep、闭壳 Knit 和开放面 Thicken；复杂路径、自交偏置或缺少 OCP 运行时时保持 `blocked`。禁止通过改扩展名或空文件伪造支持。
 - `delivery-preview` 只允许显示当前任务真实产物；固定样例必须标记 `demo-showcase` 与 `isDemo: true`，不得进入交付判断。
 
 规则：
 
-1. 检测到缺少 `comtypes` / `win32com` / `pythoncom` 时，默认执行 `python -m pip install "pywin32>=305" "comtypes>=1.2.0"` 补齐依赖；安装失败时说明原因和手动方法。
+1. 优先使用项目 `.venv` 的 Python 运行自检、脚本和 MCP。COM 预检默认仅在虚拟环境补依赖；全局安装需显式授权。
 2. 环境变量 `SW_AUTO_INSTALL_DEPENDENCIES=off` 或 `sw_preflight.py --no-install` 可关闭自动安装。
 3. 检测不到 SolidWorks 安装或 COM 注册时，停止原生 SolidWorks 操作；若原生格式并非必需且 `fallbackPolicy=allow_open_formats`，继续执行无头开放格式后端，不要把整个任务误标为失败。
 
@@ -64,7 +65,9 @@ python SKILL_DIR/scripts/cad_studio.py doctor
 按任务最小化安装依赖，不要在普通零件建模时强制安装网格转换库；工程图交付需要标准 `requirements.txt` 中的 PyMuPDF：
 
 ```powershell
-# 核心 SolidWorks COM 自动化依赖
+# 首次创建后激活。已有项目环境可直接激活
+python -m venv SKILL_DIR\.venv
+& .\SKILL_DIR\.venv\Scripts\Activate.ps1
 python -m pip install -r SKILL_DIR\requirements.txt
 
 # 仅在需要 GLB/GLTF/OBJ/STL 网格检查、缩放或转换时安装
