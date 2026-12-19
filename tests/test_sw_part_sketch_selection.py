@@ -5,39 +5,9 @@ sw_part 草图选择回归测试。
 选择集为空且 SelectByID2("SKETCH") 失败时，特征函数应使用创建草图时
 缓存的对象引用，而不是依赖残留选择集。
 """
-from pathlib import Path
-import sys
-import types
 import unittest
 
-
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
-
-
-def fake_get_com_member(obj, attr_name, *args):
-    """测试用 COM 成员读取器。"""
-    member = getattr(obj, attr_name)
-    return member(*args) if args or callable(member) else member
-
-
-class FakeVariant:
-    """测试用 VARIANT 占位类型。"""
-
-    def __init__(self, *_args):
-        pass
-
-
-sys.modules["sw_connect"] = types.SimpleNamespace(get_com_member=fake_get_com_member)
-sys.modules["sw_preflight"] = types.SimpleNamespace(
-    import_com_dependencies=lambda: (
-        types.SimpleNamespace(VT_DISPATCH=9),
-        types.SimpleNamespace(),
-        FakeVariant,
-    )
-)
-
-import sw_part  # noqa: E402
+from scripts import sw_part
 
 
 class FakeFeature:

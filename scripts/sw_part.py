@@ -2,6 +2,7 @@
 SolidWorks 零件建模工具
 提供草图绘制和特征创建的常用函数
 """
+import math
 import weakref
 from dataclasses import dataclass
 from contextlib import contextmanager
@@ -522,7 +523,7 @@ def end_sketch(model):
 
 
 @contextmanager
-def sketch(model, plane_name="Front Plane"):
+def sketch(model, plane_name="Front Plane", *, add_to_db=False):
     """
     草图上下文管理器。
 
@@ -530,6 +531,9 @@ def sketch(model, plane_name="Front Plane"):
         with sketch(model, "Front Plane") as sketch_ref:
             sketch_circle(model, 0, 0, mm(25))
         extrude_boss(model, sketch_ref, mm(50))
+
+    批量绘图时可设置 add_to_db=True 跳过自动捕捉与推理。调用方需保证轮廓闭合。
+    退出前恢复原有 AddToDB 设置，默认不改变建模语义。
 
     产出值:
         SketchSelectionRef。它保留了草图对象引用和轮廓/区域集合，后续特征可直接
@@ -541,7 +545,17 @@ def sketch(model, plane_name="Front Plane"):
     sketch_ref = None
     try:
         sketch_ref = _capture_sketch_ref(model, source="context")
-        yield sketch_ref if sketch_ref else current_sketch_name(model)
+        ref = sketch_ref if sketch_ref else current_sketch_name(model)
+        if not add_to_db:
+            yield ref
+        else:
+            manager = model.SketchManager
+            previous = manager.AddToDB
+            try:
+                manager.AddToDB = True
+                yield ref
+            finally:
+                manager.AddToDB = previous
     finally:
         finished_ref = end_sketch(model)
         if sketch_ref and finished_ref:
@@ -607,15 +621,28 @@ def sketch_polygon(model, cx, cy, radius, sides=6):
 
 
 def sketch_slot(model, x1, y1, x2, y2, radius):
-    """画槽口"""
-    return model.SketchManager.CreateSketchSlot(
-        0,  # swSketchSlotCreationType_e: 0=Straight
-        radius, radius,  # 宽度
+    """画直槽。两点为端弧圆心，radius 为端弧半径，所有长度单位均为米。"""
+    width = radius * 2.0
+    if not math.isfinite(width) or width <= 0 or not all(map(math.isfinite, (x1, y1, x2, y2))):
+        raise ValueError("槽端半径必须为正数，半径和圆心坐标必须有限")
+    if x1 == x2 and y1 == y2:
+        raise ValueError("槽的两个端弧圆心不能重合")
+    slot = model.SketchManager.CreateSketchSlot(
+        0,  # swSketchSlotCreationType_line
+        0,  # swSketchSlotLengthType_CenterCenter
+        width,
         x1, y1, 0,
         x2, y2, 0,
         0, 0, 0,
         1, False
     )
+    if slot is None:
+        raise RuntimeError("SolidWorks 未创建长圆槽")
+    # 部分绑定不暴露 ISketchSlot.Width。能读到时，切除前拦截静默缩放。
+    actual = get_com_member(slot, "Width", default=None)
+    if actual is not None and not math.isclose(actual, width, abs_tol=1e-8):
+        raise RuntimeError(f"槽宽回读不符：预期 {width * 1000:g} mm，实际 {actual * 1000:g} mm")
+    return slot
 
 
 def sketch_spline(model, points):

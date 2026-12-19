@@ -2,7 +2,6 @@
 SolidWorks 连接工具
 提供连接到 SolidWorks 实例的各种方法
 """
-import glob
 import os
 import tempfile
 import time
@@ -399,36 +398,72 @@ def find_template(sw, doc_type="part"):
     """
     doc_type, _ = normalize_doc_type(doc_type)
 
-    type_map = {
-        "part": (sw.GetUserPreferenceStringValue(DEFAULT_TEMPLATE_PREFS["part"]), "*.prtdot"),
-        "assembly": (sw.GetUserPreferenceStringValue(DEFAULT_TEMPLATE_PREFS["assembly"]), "*.asmdot"),
-        "drawing": (sw.GetUserPreferenceStringValue(DEFAULT_TEMPLATE_PREFS["drawing"]), "*.drwdot"),
-    }
+    suffix = {"part": ".prtdot", "assembly": ".asmdot", "drawing": ".drwdot"}[doc_type]
+    labels = (DOC_TYPE_LABELS[doc_type], doc_type)
 
-    default_path, pattern = type_map.get(doc_type, type_map["part"])
-    if default_path:
-        for candidate_root in str(default_path).split(";"):
-            candidate_root = _expand_path(candidate_root.strip().strip('"'))
-            if not candidate_root:
-                continue
+    def rank(path):
+        stem = path.stem.casefold()
+        return (stem not in labels, not any(label in stem for label in labels),
+                "gb" not in stem, stem, path.name)
 
-            if os.path.isfile(candidate_root):
-                return candidate_root
+    def choose(root):
+        try:
+            if root.is_file():
+                return root if root.suffix.lower() == suffix else None
+            files = (f for f in root.iterdir() if f.suffix.lower() == suffix)
+            for f in sorted(files, key=rank):
+                try:
+                    if not f.name.startswith("~$") and f.is_file():
+                        return f
+                except OSError:
+                    continue
+            return None
+        except OSError:
+            return None
 
-            if os.path.isdir(candidate_root):
-                matches = glob.glob(os.path.join(candidate_root, pattern))
-                if matches:
-                    return matches[0]
+    try:
+        preference = sw.GetUserPreferenceStringValue(DEFAULT_TEMPLATE_PREFS[doc_type])
+    except Exception:
+        preference = None
+    for value in str(preference or "").split(";"):
+        value = value.strip().strip('"')
+        if value:
+            match = choose(Path(_expand_path(value)))
+            if match:
+                return str(match)
 
-    search_dirs = [
-        r"C:\ProgramData\SolidWorks\SOLIDWORKS *\templates",
-        r"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\lang\chinese-simplified",
-        r"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\lang\english",
-    ]
-    for search_dir in search_dirs:
-        matches = glob.glob(os.path.join(os.path.expandvars(search_dir), pattern))
-        if matches:
-            return matches[0]
+    # 优先使用当前会话的版本和安装路径，避免跨版本误选。只查模板目录，不递归扫盘。
+    data = Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "SOLIDWORKS"
+    roots = []
+    try:
+        year = get_sw_version(sw)["year"]
+        roots.append(data / f"SOLIDWORKS {year}" / "templates")
+    except Exception:
+        year = None
+    try:
+        location = get_com_member(sw, "GetExecutablePath")
+    except Exception:
+        location = None
+    if location:
+        install = Path(str(location))
+        if install.name.casefold() == "sldworks.exe":
+            install = install.parent
+        if install.is_absolute() and install != install.parent:
+            roots.extend([install / "templates", install / "lang" / "chinese-simplified",
+                          install / "lang" / "english", install])
+            if install.name.casefold() == "solidworks" and install.parent.parent != install.parent:
+                roots.append(install.parent / "templates")
+    if year is None:
+        try:
+            roots.extend(sorted(data.glob("SOLIDWORKS */templates"), reverse=True))
+        except OSError:
+            pass
+    standard = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "SOLIDWORKS Corp" / "SOLIDWORKS"
+    roots.extend([standard / "lang" / "chinese-simplified", standard / "lang" / "english"])
+    for root in roots:
+        match = choose(root)
+        if match:
+            return str(match)
 
     raise FileNotFoundError(f"无法找到 {doc_type} 模板文件，请手动指定路径")
 
