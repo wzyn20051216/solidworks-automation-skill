@@ -629,9 +629,9 @@ class SolidWorksSketchOnPlaneInput(BaseInput):
     shape: Literal["circle", "rectangle", "corner_rectangle", "slot", "polygon"] = Field(
         default="circle", description="Profile shape to draw."
     )
-    center_x_mm: float = Field(default=0.0, description="Profile center X on the sketch plane, mm.")
-    center_y_mm: float = Field(default=0.0, description="Profile center Y on the sketch plane, mm.")
-    radius_mm: Optional[float] = Field(default=None, gt=0.0, le=2500.0, description="Circle radius, mm.")
+    center_x_mm: float = Field(default=0.0, description="Profile center X or first slot arc center X, mm.")
+    center_y_mm: float = Field(default=0.0, description="Profile center Y or first slot arc center Y, mm.")
+    radius_mm: Optional[float] = Field(default=None, gt=0.0, le=2500.0, description="Circle or polygon radius, or slot half-width, mm.")
     width_mm: Optional[float] = Field(default=None, gt=0.0, le=5000.0, description="Rectangle width, mm.")
     height_mm: Optional[float] = Field(default=None, gt=0.0, le=5000.0, description="Rectangle height, mm.")
     corner_x2_mm: Optional[float] = Field(default=None, description="Corner rectangle second corner X, mm.")

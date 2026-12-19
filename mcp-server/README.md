@@ -15,7 +15,9 @@ SolidWorks 是 Windows 桌面 COM 应用，不适合远程多客户端并发；�
 - Python 依赖：
 
 ```powershell
-pip install -r mcp-server\requirements.txt
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt -r mcp-server\requirements.txt
 ```
 
 ## 启动
@@ -55,7 +57,7 @@ python mcp-server\server.py
 | `SW_MCP_APPROVAL_DIR` | `%LOCALAPPDATA%\SolidWorksMCP\approvals` | 审批账本目录 |
 | `SW_API_LOOKUP_NETWORK` | `on` | 设置 `off` 禁止本项目 API 查证访问官方文档；不控制客户端自己的搜索 |
 | `SW_API_LOOKUP_AUTO_INSTALL` | `on` | 设置 `off` 禁止 API 查证自动安装依赖和恢复帮助文件 |
-| `SW_AUTO_INSTALL_DEPENDENCIES` | `on` | 设置 `off` 禁止基础 COM 预检和桌面执行器自动安装依赖 |
+| `SW_AUTO_INSTALL_DEPENDENCIES` | `auto` | COM 预检默认仅在虚拟环境补依赖。`on` 显式允许用户级安装，`off` 禁止自动补依赖并关闭桌面执行器的 Python 引导安装。 |
 
 `solidworks_lookup_api` 支持 `interface` + `member` 或自然语言 `task`，按目标版本查证本机类型库、API Help 和官方文档；直读失败且无缓存时使用匿名 Parallel，仅发送公开版本、接口、成员及官方链接。默认按需自动配置依赖，MCP 注解因此标记为可能修改环境；`auto_install=false` 禁用安装，`offline=true` 禁用联网和安装。服务端会按参数区分副作用，用户配置的服务端审批模式仍然生效。结果区分版本证据、来源和获取时间，不能代替真机验证。多个目标无法确定时不会猜测或启动 SolidWorks。`solidworks_connect` 支持可选 `version` 年份并检查实际连接版本。
 

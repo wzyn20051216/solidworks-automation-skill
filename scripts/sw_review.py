@@ -1220,7 +1220,37 @@ def write_markdown_summary(report, output_path):
     return str(output_path)
 
 
-def run_review(model, output_dir, basename="review", views=None, expected_outputs=None):
+def save_review_sheet(report, views, output_path):
+    """额外输出四视图 PNG，保留原始 BMP 证据和审查结论。"""
+    from PIL import Image, ImageDraw, ImageFont
+
+    previews = report["previews"]
+    if len(previews) != 4 or len(views) != 4 or set(views) != {"isometric", "front", "top", "right"}:
+        raise ValueError("四视图拼图需要 isometric,front,top,right 各一张")
+    sheet = Image.new("RGB", (1600, 1080), "#eef2f7")
+    draw = ImageDraw.Draw(sheet)
+    try:
+        font = ImageFont.load_default(size=19)
+    except TypeError:  # Pillow 10.0
+        font = ImageFont.load_default()
+    box = report["cad_spec"].get("envelope_mm")
+    size = "unavailable"
+    if box and box.get("axis_order") == "model_xyz":
+        size = " x ".join(f"{box[key]:.3f}" for key in ("length", "width", "height")) + " mm"
+    draw.text((20, 16), f"Approx. model envelope (X / Y / Z)    {size}", fill="#18334e", font=font)
+    for index, (view, preview) in enumerate(zip(views, previews)):
+        x, y = 12 + index % 2 * 800, 56 + index // 2 * 512
+        draw.rectangle((x, y, x + 775, y + 498), fill="white")
+        draw.text((x + 14, y + 10), f"SW {STANDARD_VIEWS[view]}   {view.upper()}", fill="#18334e", font=font)
+        with Image.open(preview["path"], formats=["BMP"]) as source:
+            source.thumbnail((770, 450), Image.Resampling.LANCZOS)
+            sheet.paste(source, (x + (776 - source.width) // 2, y + 40 + (450 - source.height) // 2))
+    with open(output_path, "xb") as target:
+        sheet.save(target, format="PNG", optimize=True)
+    return str(output_path)
+
+
+def run_review(model, output_dir, basename="review", views=None, expected_outputs=None, *, png_sheet=False):
     """
     一站式运行自审查并写入 `review_report.json`。
 
@@ -1235,6 +1265,10 @@ def run_review(model, output_dir, basename="review", views=None, expected_output
         views=views,
         expected_outputs=expected_outputs,
     )
+    if png_sheet:
+        report["preview_sheet"] = save_review_sheet(
+            report, views or ("isometric", "front", "top", "right"), output_dir / f"{basename}_views.png"
+        )
     report_path = write_review_report(report, output_dir / f"{basename}_review_report.json")
     summary_path = write_markdown_summary(report, output_dir / f"{basename}_review_summary.md")
     report["summary_path"] = summary_path
@@ -1252,6 +1286,7 @@ def _parse_args():
     parser.add_argument("--expected", action="append", default=[], help="期望存在的输出文件，可重复传入。")
     parser.add_argument("--version", type=int, help="SolidWorks 年份，例如 2024。")
     parser.add_argument("--silent-open", action="store_true", help="静默打开 --file。")
+    parser.add_argument("--png-sheet", action="store_true", help="另存四视图 PNG，保留 BMP 和审查结果。")
     parser.add_argument("--fail-on-warn", action="store_true", help="warn 也返回非零退出码。")
     return parser.parse_args()
 
@@ -1272,6 +1307,7 @@ def main():
         basename=args.basename,
         views=views,
         expected_outputs=args.expected,
+        png_sheet=args.png_sheet,
     )
     evaluation = report["evaluation"]
     print(f"报告: {report_path}")

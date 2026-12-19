@@ -138,6 +138,28 @@ def test_dry_run_cli_writes_plan_without_solidworks(tmp_path: Path) -> None:
     assert payload["parameters"]["top_chamfer"] == pytest.approx(1.25)
 
 
+@pytest.mark.parametrize(("x", "length", "width", "centers", "diameter"), [
+    (0, 62, 16, (-23, 0, 23, 0), 16),
+    (-45, 24, 30, (-45, -3, -45, 3), 24),
+    (45, 24, 30, (45, -3, 45, 3), 24),
+])
+def test_cnc_envelope_reaches_slot_com_call(x, length, width, centers, diameter):
+    """从模板包络一直核对到真实封装的 COM 参数，覆盖横槽和竖向口袋。"""
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    import create_cnc_mount_template as cnc
+
+    create = Mock(return_value=SimpleNamespace(Width=diameter / 1000))
+    model = SimpleNamespace(SketchManager=SimpleNamespace(CreateSketchSlot=create))
+    cnc.create_centered_slot(model, x, 0, length, width)
+    create.assert_called_once()
+    args = create.call_args.args
+    assert args[:2] == (0, 0)
+    assert args[2] * 1000 == pytest.approx(diameter)
+    assert [args[i] * 1000 for i in (3, 4, 6, 7)] == pytest.approx(centers)
+
+
 def test_exact_edge_selection_refuses_ambiguous_topology(monkeypatch) -> None:
     """@brief 匹配数量异常时不得继续创建圆角或倒角。"""
     spec = importlib.util.spec_from_file_location(
