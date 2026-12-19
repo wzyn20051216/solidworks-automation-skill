@@ -56,9 +56,11 @@ AI 负责理解意图、查证 API、规划步骤；Execution Core 保证执行�
 | SolidWorks | 原生建模需本机安装并许可；按能力查看 [已验证版本](capabilities.yaml) | `python scripts/cad_doctor.py` |
 | AutoCAD | 可选，仅 DWG/DXF 子技能需要 | — |
 
-安装 Python 依赖：
+建议从项目虚拟环境运行安装、自检和建模。
 
 ```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
 # 只有开放格式（OCCT）能力才需要：
 python -m pip install -r requirements-occt.txt
@@ -96,7 +98,7 @@ npx github:wzyn20051216/solidworks-automation-skill --target claude
 - 目标目录已存在但**不是本仓库的 git 检出**（手动放置、解压、或其他来源）时，
   **拒绝安装且不删除任何文件**。
 - 由本仓库安装的目录用 `git pull --ff-only` 更新；无法快进时**只报告，不删除**。
-- 默认自动安装 Python 依赖；Windows 上没有 Python 3.10+ 时尝试使用 winget 为当前用户安装 Python 3.12。失败时给出提示；`--no-install-deps` 可关闭此行为。
+- 安装器复用所选虚拟环境，或在第一个安装目录创建并验证 `.venv`，安装失败不会回退到全局 pip。Windows 上没有 Python 3.10+ 时尝试使用 winget 为当前用户安装 Python 3.12。失败时给出提示；`--no-install-deps` 可关闭此行为。
 - 非 Windows 平台默认拒绝（SolidWorks COM 不可用）；确需使用开放格式能力加 `--allow-non-windows`。
 
 | 参数 | 作用 |
@@ -119,9 +121,11 @@ npx github:wzyn20051216/solidworks-automation-skill --target claude
 ```powershell
 git clone https://github.com/wzyn20051216/solidworks-automation-skill.git
 cd solidworks-automation-skill
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt -r mcp-server/requirements.txt
 node mcp-server/register_all_ai_mcp.js --help          # 查看全部参数
-node mcp-server/register_all_ai_mcp.js --clients codex,claude-code,cursor
+node mcp-server/register_all_ai_mcp.js --clients codex,claude-code,cursor --python (Get-Command python).Source
 ```
 
 注册脚本会写入对应客户端的 MCP 配置，并在写入前生成 `.bak` 备份；加 `--strict` 可让任一客户端失败时非零退出。

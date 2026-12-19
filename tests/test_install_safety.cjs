@@ -78,7 +78,7 @@ test('缺少 Python 时只使用用户级官方 winget 包，失败不会假装�
   assert.equal(bootstrapPython('win32', () => ({ status: 1 }), () => 'unexpected'), null);
 });
 
-test('依赖安装使用用户目录并准确报告失败', () => {
+test('虚拟环境创建失败时不回退到全局 pip', () => {
   const calls = [];
   const run = (name, args) => {
     calls.push([name, args]);
@@ -86,8 +86,36 @@ test('依赖安装使用用户目录并准确报告失败', () => {
   };
   const result = installDependencies('C:\\skill', () => 'C:\\Python312\\python.exe', () => null, run);
   assert.equal(result.ok, false);
-  assert.ok(calls[1][1].includes('--user'));
-  assert.ok(calls[1][1].includes('--no-input'));
+  assert.ok(calls[1][1].includes('venv'));
+  assert.equal(calls.length, 2);
+  assert.equal(result.python, null);
+});
+
+test('全局解释器创建并验证 .venv，pip 和 MCP 使用相同的隔离解释器', () => {
+  const root = tempDir();
+  const calls = [];
+  const run = (name, args) => {
+    if (args.includes('-c')) return { status: 0, stdout: name === 'base' ? '0' : '1' };
+    calls.push([name, args]);
+    return { status: 0 };
+  };
+  const result = installDependencies(root, () => 'base', () => null, run);
+  assert.equal(result.ok, true);
+  assert.equal(calls[0][1][2], path.join(root, '.venv'));
+  assert.equal(calls[1][0], result.python);
+  assert.ok(result.python.startsWith(path.join(root, '.venv') + path.sep));
+  assert.ok(calls[1][1].includes('--require-virtualenv'));
+  assert.ok(!calls[1][1].includes('--user'));
+});
+
+test('已有 .venv 无效时不覆盖也不调用 pip', () => {
+  const root = tempDir();
+  fs.mkdirSync(path.join(root, '.venv'));
+  const result = installDependencies(root, () => 'base', () => null, (_, args) => {
+    assert.equal(args[0], '-c');
+    return { status: 1 };
+  });
+  assert.equal(result.ok, false);
 });
 
 test('依赖安装失败后只向配置的备用索引重试一次', (t) => {

@@ -101,13 +101,31 @@ def test_setup_lock_serializes_processes_and_allows_cancellation():
         assert acquired is True
 
 
-def test_com_preflight_installs_without_prompt_and_can_be_disabled(monkeypatch):
+def test_com_preflight_defaults_to_no_global_installs(monkeypatch):
+    from scripts import sw_preflight as preflight
+    monkeypatch.setattr(sys, "prefix", sys.base_prefix)
+    monkeypatch.delenv("SW_AUTO_INSTALL_DEPENDENCIES", raising=False)
+    monkeypatch.setattr(preflight, "missing_com_dependencies", lambda: ["pywin32>=305"])
+    monkeypatch.setattr(preflight, "install_com_dependencies", lambda **kw: pytest.fail("global pip"))
+    with pytest.raises(preflight.DependencyInstallDeclined, match="venv"):
+        preflight.ensure_com_dependencies(input_func=lambda _: pytest.fail("stdin"))
+    monkeypatch.setenv("SW_AUTO_INSTALL_DEPENDENCIES", "on")
+    with pytest.raises(preflight.DependencyInstallDeclined):
+        preflight.ensure_com_dependencies(allow_install=False)
+
+
+@pytest.mark.parametrize("global_opt_in", [False, True])
+def test_com_preflight_installs_without_prompt_and_can_be_disabled(monkeypatch, global_opt_in):
     from scripts import sw_preflight as preflight
     checks = iter([["pywin32>=305"], []])
     monkeypatch.setattr(preflight, "missing_com_dependencies", lambda: next(checks))
     installed = []
     monkeypatch.setattr(preflight, "install_com_dependencies", lambda **kwargs: installed.append(kwargs["requirements"]))
-    monkeypatch.delenv("SW_AUTO_INSTALL_DEPENDENCIES", raising=False)
+    monkeypatch.setattr(sys, "prefix", sys.base_prefix if global_opt_in else "isolated")
+    if global_opt_in:
+        monkeypatch.setenv("SW_AUTO_INSTALL_DEPENDENCIES", "on")
+    else:
+        monkeypatch.delenv("SW_AUTO_INSTALL_DEPENDENCIES", raising=False)
     assert preflight.ensure_com_dependencies(input_func=lambda _: pytest.fail("unexpected approval")) == ["pywin32>=305"]
     assert installed == [("pywin32>=305",)]
     monkeypatch.setattr(preflight, "missing_com_dependencies", lambda: ["pywin32>=305"])

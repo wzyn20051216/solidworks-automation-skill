@@ -2,7 +2,7 @@
 SolidWorks 自动化技能运行前自检。
 
 本模块专门处理两类入口风险：
-1. Python COM 依赖缺失时自动执行 pip 安装；可显式禁用。
+1. 仅在虚拟环境内默认补齐 COM 依赖，全局解释器需要显式授权。
 2. 未检测到 SolidWorks 时立即停止，并提示用户手动安装或修复 COM 注册。
 """
 from __future__ import annotations
@@ -162,13 +162,17 @@ def ensure_com_dependencies(
 
     should_install = allow_install
     if should_install is None:
-        should_install = os.environ.get("SW_AUTO_INSTALL_DEPENDENCIES", "on").strip().lower() not in {"0", "off", "false"}
+        mode = os.environ.get("SW_AUTO_INSTALL_DEPENDENCIES", "auto").strip().lower()
+        in_venv = sys.prefix != getattr(sys, "base_prefix", sys.prefix)
+        should_install = mode in {"1", "true", "on"} or (mode == "auto" and in_venv)
 
     if not should_install:
-        command = shell_command_text(pip_install_command())
+        # 导入和 MCP stdio 自检不能读取 stdin，也不应默认写入用户级 site-packages。
+        command = shell_command_text([sys.executable, "-m", "venv", ".venv"])
         raise DependencyInstallDeclined(
-            "当前 Python 环境缺少 SolidWorks COM 依赖。请手动执行：\n"
-            f"{command}"
+            f"当前 Python 环境缺少 SolidWorks COM 依赖：{', '.join(missing)}。\n"
+            f"请使用项目虚拟环境（首次创建：{command}），在其中运行 "
+            "python scripts/sw_preflight.py --yes，后续使用同一解释器。"
         )
 
     install_com_dependencies(requirements=tuple(missing))
