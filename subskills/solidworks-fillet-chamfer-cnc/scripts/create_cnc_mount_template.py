@@ -10,6 +10,7 @@ import argparse
 import json
 import math
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable
 
@@ -35,6 +36,7 @@ from sw_export import export_to_step  # noqa: E402
 from sw_part import sketch_slot  # noqa: E402
 from sw_review import run_review  # noqa: E402
 from sw_session import SolidWorksSession  # noqa: E402
+from sw_sketch_quality import fully_define_sketch, inspect_model_sketches  # noqa: E402
 
 
 SW_SOLID_BODY = 0
@@ -78,10 +80,45 @@ def select_plane(model, aliases: tuple[str, ...]) -> None:
     raise RuntimeError(f"无法选择基准面: {aliases}")
 
 
-def current_sketch_name(model, fallback: str) -> str:
-    """@brief 读取当前草图名称。"""
-    active = model.SketchManager.ActiveSketch
-    return active.Name if active else fallback
+@contextmanager
+def defined_profile(model, planes: tuple[str, ...], consumer: str):
+    """@brief 在指定平面创建轮廓，退出编辑前以原点为基准完全定义。"""
+    select_plane(model, planes)
+    manager = model.SketchManager
+    manager.InsertSketch(True)
+    active = get_com_member(manager, "ActiveSketch")
+    if active is None:
+        raise RuntimeError(f"{consumer} 未能进入草图编辑态")
+    try:
+        yield get_com_member(active, "Name")
+        try:
+            fully_define_sketch(model)
+        except RuntimeError as error:
+            raise RuntimeError(f"{consumer} 完全定义失败: {error}") from error
+    finally:
+        manager.InsertSketch(True)
+
+
+def verify_profiles(model) -> dict[str, Any]:
+    """@brief 重建后按特征核对七张草图，排除仅有参考尺寸的轮廓。"""
+    evidence = inspect_model_sketches(model)
+    remaining = {"Base", "Boss", "Lightening_Pockets", "Mount_Holes",
+                 "Counterbores", "Dowel_Holes", "Center_Slot"}
+    for item in evidence["sketches"]:
+        consumers = item.get("consumed_by", [])
+        if item["status"] != "pass" or len(consumers) != 1 or consumers[0] not in remaining:
+            raise RuntimeError(f"重建后草图约束或特征归属异常: {item}")
+        remaining.remove(consumers[0])
+        # swDimensionDrivenState_e.swDimensionDriving = 2
+        item["driving_dimensions"] = [
+            name for name in item["dimension_names"]
+            if get_com_member(model.Parameter(name), "DrivenState", default=None) == 2
+        ]
+        if not item["driving_dimensions"]:
+            raise RuntimeError(f"重建后未找到驱动尺寸: {item}")
+    if remaining:
+        raise RuntimeError(f"重建后缺少建模草图: {sorted(remaining)}")
+    return evidence
 
 
 def offset_front_plane(model, name: str, z_mm: float) -> str:
@@ -511,6 +548,8 @@ def build_model(
     output_dir: Path,
     basename: str,
     failure_policy: str,
+    *,
+    session: SolidWorksSession | None = None,
 ) -> dict[str, Any]:
     """@brief 构建、保存、导出并审查模型。"""
     basename = validate_basename(basename)
@@ -523,33 +562,24 @@ def build_model(
     treatment_evidence = []
     expected_features = ["Base", "Boss"]
 
-    session = SolidWorksSession(visible=True)
-    try:
-        session.close(title=part.name)
-    except Exception:
-        pass
+    if session is None:
+        session = SolidWorksSession(visible=True)
+    for doc in get_com_member(session.sw, "GetDocuments") or []:
+        if get_com_member(doc, "GetTitle").casefold() in {part.name.casefold(), part.stem.casefold()}:
+            raise RuntimeError(f"同名文档已打开，请改用其他 --basename: {part.name}")
     model = session.new_part()
 
-    select_plane(model, ("Front Plane", "前视基准面"))
-    model.SketchManager.InsertSketch(True)
-    base_sketch = current_sketch_name(model, "Sketch_Base")
-    model.SketchManager.CreateCenterRectangle(
-        0, 0, 0, mm(params.length / 2.0), mm(params.width / 2.0), 0
-    )
-    model.SketchManager.InsertSketch(True)
+    with defined_profile(model, ("Front Plane", "前视基准面"), "Base") as base_sketch:
+        model.SketchManager.CreateCenterRectangle(
+            0, 0, 0, mm(params.length / 2.0), mm(params.width / 2.0), 0
+        )
     extrude_boss(model, base_sketch, params.thickness, "Base")
     offset_front_plane(model, "Plane_Base_Top", params.thickness)
 
-    clear(model)
-    model.Extension.SelectByID2(
-        "Plane_Base_Top", "PLANE", 0, 0, 0, False, 0, create_empty_dispatch_variant(), 0
-    )
-    model.SketchManager.InsertSketch(True)
-    boss_sketch = current_sketch_name(model, "Sketch_Boss")
-    model.SketchManager.CreateCenterRectangle(
-        0, 0, 0, mm(params.boss_length / 2.0), mm(params.boss_width / 2.0), 0
-    )
-    model.SketchManager.InsertSketch(True)
+    with defined_profile(model, ("Plane_Base_Top",), "Boss") as boss_sketch:
+        model.SketchManager.CreateCenterRectangle(
+            0, 0, 0, mm(params.boss_length / 2.0), mm(params.boss_width / 2.0), 0
+        )
     extrude_boss(model, boss_sketch, params.boss_height, "Boss")
 
     for name in (
@@ -564,27 +594,21 @@ def build_model(
             treatment_evidence.append(apply_treatment(model, operation, params))
             expected_features.append(name)
 
-    clear(model)
-    model.Extension.SelectByID2(
-        "Plane_Base_Top", "PLANE", 0, 0, 0, False, 0, create_empty_dispatch_variant(), 0
-    )
-    model.SketchManager.InsertSketch(True)
-    pocket_sketch = current_sketch_name(model, "Sketch_Pockets")
-    for center_x in (-params.pocket_center_x, params.pocket_center_x):
-        if params.pocket_shape == "rounded_slot":
-            create_centered_slot(
-                model, center_x, 0.0, params.pocket_length, params.pocket_width
-            )
-        else:
-            model.SketchManager.CreateCenterRectangle(
-                mm(center_x),
-                0,
-                0,
-                mm(center_x + params.pocket_length / 2.0),
-                mm(params.pocket_width / 2.0),
-                0,
-            )
-    model.SketchManager.InsertSketch(True)
+    with defined_profile(model, ("Plane_Base_Top",), "Lightening_Pockets") as pocket_sketch:
+        for center_x in (-params.pocket_center_x, params.pocket_center_x):
+            if params.pocket_shape == "rounded_slot":
+                create_centered_slot(
+                    model, center_x, 0.0, params.pocket_length, params.pocket_width
+                )
+            else:
+                model.SketchManager.CreateCenterRectangle(
+                    mm(center_x),
+                    0,
+                    0,
+                    mm(center_x + params.pocket_length / 2.0),
+                    mm(params.pocket_width / 2.0),
+                    0,
+                )
     cut(
         model,
         pocket_sketch,
@@ -596,20 +620,14 @@ def build_model(
 
     positions = parameter_positions(params)
     hole_jobs = [
-        ("Sketch_Mount_Holes", params.mount_hole_diameter / 2.0, positions["mount"], params.thickness, True, "Mount_Holes"),
-        ("Sketch_Counterbores", params.counterbore_diameter / 2.0, positions["mount"], params.counterbore_depth, False, "Counterbores"),
-        ("Sketch_Dowels", params.dowel_hole_diameter / 2.0, positions["dowel"], params.thickness, True, "Dowel_Holes"),
+        (params.mount_hole_diameter / 2.0, positions["mount"], params.thickness, True, "Mount_Holes"),
+        (params.counterbore_diameter / 2.0, positions["mount"], params.counterbore_depth, False, "Counterbores"),
+        (params.dowel_hole_diameter / 2.0, positions["dowel"], params.thickness, True, "Dowel_Holes"),
     ]
-    for sketch_label, radius, hole_positions, depth, through_all, label in hole_jobs:
-        clear(model)
-        model.Extension.SelectByID2(
-            "Plane_Base_Top", "PLANE", 0, 0, 0, False, 0, create_empty_dispatch_variant(), 0
-        )
-        model.SketchManager.InsertSketch(True)
-        name = current_sketch_name(model, sketch_label)
-        for x, y in hole_positions:
-            model.SketchManager.CreateCircleByRadius(mm(x), mm(y), 0, mm(radius))
-        model.SketchManager.InsertSketch(True)
+    for radius, hole_positions, depth, through_all, label in hole_jobs:
+        with defined_profile(model, ("Plane_Base_Top",), label) as name:
+            for x, y in hole_positions:
+                model.SketchManager.CreateCircleByRadius(mm(x), mm(y), 0, mm(radius))
         cut(
             model,
             name,
@@ -623,14 +641,8 @@ def build_model(
     boss_top_plane = offset_front_plane(
         model, "Plane_Boss_Top", params.thickness + params.boss_height
     )
-    clear(model)
-    model.Extension.SelectByID2(
-        boss_top_plane, "PLANE", 0, 0, 0, False, 0, create_empty_dispatch_variant(), 0
-    )
-    model.SketchManager.InsertSketch(True)
-    slot_sketch = current_sketch_name(model, "Sketch_Center_Slot")
-    create_centered_slot(model, 0.0, 0.0, params.slot_length, params.slot_width)
-    model.SketchManager.InsertSketch(True)
+    with defined_profile(model, (boss_top_plane,), "Center_Slot") as slot_sketch:
+        create_centered_slot(model, 0.0, 0.0, params.slot_length, params.slot_width)
     cut(
         model,
         slot_sketch,
@@ -647,7 +659,9 @@ def build_model(
         expected_features.append("Chamfer_Hole_Mouths")
 
     set_document_appearance(model, "silver")
-    model.ForceRebuild3(False)
+    if not model.ForceRebuild3(False):
+        raise RuntimeError("安装座重建失败，停止交付")
+    sketch_evidence = verify_profiles(model)
     feature_evidence = collect_feature_evidence(model, expected_features)
     if feature_evidence["missing_names"]:
         raise RuntimeError(
@@ -661,6 +675,7 @@ def build_model(
         {
             "treatment_evidence": treatment_evidence,
             "feature_evidence": feature_evidence,
+            "sketch_evidence": sketch_evidence,
             "outputs": {"part": str(part), "step": str(step)},
         }
     )

@@ -511,3 +511,118 @@ def test_setback_distance_array_is_explicit_double_safearray() -> None:
 
     assert value.varianttype == module.pythoncom.VT_ARRAY | module.pythoncom.VT_R8
     assert tuple(value.value) == pytest.approx((0.001, 0.002, 0.003))
+
+
+@pytest.mark.parametrize("failure", [None, "draw", "define"])
+def test_profile_exits_edit_mode_even_on_failure(monkeypatch, failure):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    import create_cnc_mount_template as cnc
+
+    manager = SimpleNamespace(ActiveSketch=SimpleNamespace(Name="草图2"), InsertSketch=Mock())
+    model = SimpleNamespace(SketchManager=manager)
+    select = Mock()
+    define = Mock(side_effect=RuntimeError("define") if failure == "define" else None)
+    monkeypatch.setattr(cnc, "select_plane", select)
+    monkeypatch.setattr(cnc, "fully_define_sketch", define)
+
+    def draw():
+        with cnc.defined_profile(model, ("Top",), "Boss") as name:
+            assert name == "草图2"
+            assert manager.InsertSketch.call_count == 1
+            define.assert_not_called()
+            if failure == "draw":
+                raise RuntimeError("draw")
+
+    if failure:
+        with pytest.raises(RuntimeError, match=failure):
+            draw()
+    else:
+        draw()
+    select.assert_called_once_with(model, ("Top",))
+    assert manager.InsertSketch.call_count == 2
+    assert define.call_count == int(failure != "draw")
+
+
+@pytest.mark.parametrize("problem", [None, "missing", "duplicate", "shared", "underdefined", "driven", "unknown"])
+def test_cnc_rebuild_requires_seven_editable_profiles(monkeypatch, problem):
+    from types import SimpleNamespace
+
+    import create_cnc_mount_template as cnc
+
+    consumers = ["Base", "Boss", "Lightening_Pockets", "Mount_Holes",
+                 "Counterbores", "Dowel_Holes", "Center_Slot"]
+    records = [{"status": "pass", "consumed_by": [label], "dimension_names": [f"D1@草图{i}"]}
+               for i, label in enumerate(consumers, 1)]
+    if problem == "missing":
+        records.pop()
+    if problem == "duplicate":
+        records[-1]["consumed_by"] = ["Base"]
+    if problem == "shared":
+        records[-1]["consumed_by"].append("Base")
+    if problem == "underdefined":
+        records[-1]["status"] = "review_required"
+    monkeypatch.setattr(cnc, "inspect_model_sketches", lambda _: {"sketches": records})
+
+    def parameter(name):
+        if name == "D1@草图7":
+            if problem == "driven":
+                return SimpleNamespace(DrivenState=1)
+            if problem == "unknown":
+                return None
+        return SimpleNamespace(DrivenState=2)
+
+    model = SimpleNamespace(Parameter=parameter)
+    if problem:
+        with pytest.raises(RuntimeError, match="重建后"):
+            cnc.verify_profiles(model)
+    else:
+        evidence = cnc.verify_profiles(model)
+        assert all(row["driving_dimensions"] == row["dimension_names"] for row in evidence["sketches"])
+
+
+@pytest.mark.parametrize("title", ["CNC_Part", "cnc_part.sldprt"])
+def test_cnc_preserves_open_documents(tmp_path, title):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    import create_cnc_mount_template as cnc
+
+    doc = SimpleNamespace(GetTitle=lambda: title)
+    session = Mock(sw=SimpleNamespace(GetDocuments=lambda: [doc]))
+    params, validation = strategy.build_parameters()
+    with pytest.raises(RuntimeError, match="同名文档"):
+        cnc.build_model(params, validation, tmp_path, "CNC_Part", "strict", session=session)
+    session.close.assert_not_called()
+    session.new_part.assert_not_called()
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("pocket", ["rectangle", "rounded_slot"])
+def test_cnc_defines_all_profiles_and_stops_before_save_on_failed_rebuild(monkeypatch, tmp_path, pocket):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    import create_cnc_mount_template as cnc
+
+    manager = Mock(ActiveSketch=SimpleNamespace(Name="Sketch"))
+    model = Mock(SketchManager=manager)
+    model.ForceRebuild3.return_value = False
+    session = Mock(sw=SimpleNamespace(GetDocuments=lambda: []))
+    session.new_part.return_value = model
+    for name in ("select_plane", "offset_front_plane", "extrude_boss", "cut", "apply_treatment",
+                 "set_document_appearance", "create_centered_slot", "fully_define_sketch", "export_to_step"):
+        monkeypatch.setattr(cnc, name, Mock())
+
+    params, validation = strategy.build_parameters({"pocket_shape": pocket})
+    with pytest.raises(RuntimeError, match="安装座重建失败"):
+        cnc.build_model(params, validation, tmp_path, "CNC_Part", "strict", session=session)
+
+    assert cnc.fully_define_sketch.call_count == 7
+    assert manager.InsertSketch.call_count == 14
+    assert manager.CreateCenterRectangle.call_count == (4 if pocket == "rectangle" else 2)
+    assert cnc.create_centered_slot.call_count == (1 if pocket == "rectangle" else 3)
+    session.save.assert_not_called()
+    cnc.export_to_step.assert_not_called()
+    assert not list(tmp_path.iterdir())

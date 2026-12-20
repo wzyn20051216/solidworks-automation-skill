@@ -9,37 +9,30 @@ import gc
 import sys
 import types
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
-
-# 在导入 sw_part 之前注入 COM 依赖替身，避免真机依赖。
-sys.modules.setdefault(
-    "sw_preflight",
-    types.SimpleNamespace(
+# 只在本模块导入时使用替身，避免后续 CNC 导出测试导入缺少 open_document 的 sw_connect。
+with patch.object(sys, "path", [str(ROOT / "scripts"), *sys.path]), patch.dict(sys.modules):
+    sys.modules.pop("sw_part", None)
+    sys.modules["sw_preflight"] = types.SimpleNamespace(
         import_com_dependencies=lambda: (
             types.SimpleNamespace(VT_DISPATCH=9),
             types.SimpleNamespace(),
             lambda *args: None,
         )
-    ),
-)
-sys.modules.setdefault(
-    "sw_connect",
-    types.SimpleNamespace(
+    )
+    sys.modules["sw_connect"] = types.SimpleNamespace(
         get_com_member=lambda obj, attr, *args: getattr(obj, attr)(*args)
         if args or callable(getattr(obj, attr))
         else getattr(obj, attr),
-        # sw_part 在导入时需要这个工厂（用于 Select4 的 Callout 参数）
         create_empty_dispatch_variant=lambda: None,
         mm=lambda value: value / 1000.0,
         deg=lambda value: value * 3.141592653589793 / 180.0,
-    ),
-)
-
-import sw_part  # noqa: E402
+    )
+    import sw_part
 
 
 class FakeModel:

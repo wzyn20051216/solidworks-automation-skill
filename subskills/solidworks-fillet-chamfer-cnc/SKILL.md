@@ -37,6 +37,14 @@ python subskills\solidworks-fillet-chamfer-cnc\scripts\create_cnc_mount_template
 
 `strict` 只接受请求尺寸；`progressive` 按 100%/75%/50% 尝试。发生降级时必须在交付摘要中写明实际尺寸，不能仍声称精确满足原值。
 
+安装座按基体、凸台、减重口袋、安装孔、沉孔、定位孔和中心槽分别创建草图。重建后逐一核对完全定义状态、特征归属和驱动尺寸。任一轮廓缺失、含固定关系或仅有参考尺寸都会停止交付。若已打开同名零件，请用 `--basename` 指定其他名称。
+
+在空白的 SolidWorks 2026 会话中，可用以下命令验证精密样例。输出目录必须是新目录。脚本会重开零件副本，修改底座长或宽，核对实体包络后恢复尺寸，并复测槽端和体积。
+
+```powershell
+python tests/manual_cnc_sketch_quality.py --output C:/CADAutomationWorkbench/cnc_edit_check
+```
+
 ## 不可跳过的门禁
 
 1. 原生建模前运行父技能 `scripts/sw_preflight.py`；`--dry-run` 不需要 SolidWorks。
@@ -132,4 +140,5 @@ python subskills\solidworks-fillet-chamfer-cnc\scripts\verify_open_source_comple
 - `validation.errors` 是否为空
 - `treatment_evidence` 是否记录请求值、实际值、每次尝试和所选边签名
 - `feature_evidence.missing_names` 是否为空
+- `sketch_evidence.sketches` 是否包含 7 张通过检查的草图，每张的 `driving_dimensions` 是否非空
 - 特征树是否包含预期的 `Fillet` / `Chamfer` / `Cut` 特征
