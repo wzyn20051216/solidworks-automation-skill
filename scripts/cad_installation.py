@@ -53,10 +53,10 @@ def _unique_paths(paths: Iterable[Path]) -> list[Path]:
 
 
 def _shortcut_info(path: Path) -> tuple[str | None, str | None]:
-    """读取 .lnk；没有 pywin32 或非 Windows 时安静失败。"""
-    if not path.is_file() or os.name != "nt":
-        return None, None
+    """读取 .lnk；没有 pywin32、非 Windows 或快捷方式不可读时安静失败。"""
     try:
+        if not path.is_file() or os.name != "nt":
+            return None, None
         import win32com.client  # type: ignore
 
         shortcut = win32com.client.Dispatch("WScript.Shell").CreateShortcut(str(path))
@@ -68,9 +68,13 @@ def _shortcut_info(path: Path) -> tuple[str | None, str | None]:
 def _shortcut_paths(product: str) -> list[Path]:
     """@brief 枚举产品的全部公共桌面快捷方式，不把版本固定为 2024。"""
     paths = [SHORTCUTS[product]]
-    if PUBLIC_DESKTOP.is_dir():
-        for pattern in SHORTCUT_PATTERNS[product]:
-            paths.extend(PUBLIC_DESKTOP.glob(pattern))
+    try:
+        if PUBLIC_DESKTOP.is_dir():
+            for pattern in SHORTCUT_PATTERNS[product]:
+                paths.extend(PUBLIC_DESKTOP.glob(pattern))
+    except OSError:
+        # 桌面目录位于不可读的网络映射盘时，退回静态候选。
+        pass
     return _unique_paths(paths)
 
 
@@ -221,6 +225,14 @@ def _candidate_drives() -> tuple[str, ...]:
     return tuple(ordered)
 
 
+def _safe_glob(pattern: str) -> list[str]:
+    """@brief 枚举候选路径；单张盘符不可读（例如无权限的网络映射盘）时返回空列表。"""
+    try:
+        return glob.glob(pattern)
+    except OSError:
+        return []
+
+
 def _common_candidates(product: str) -> list[Path]:
     exe = "SLDWORKS.exe" if product == "solidworks" else "acad.exe"
     candidates = [
@@ -239,11 +251,11 @@ def _common_candidates(product: str) -> list[Path]:
                 f"{drive}/SolidW*rks*/SOLIDWORKS*/{exe}",
                 f"{drive}/SOLIDWORKS Corp/SOLIDWORKS*/{exe}",
             ):
-                candidates.extend(Path(p) for p in glob.glob(pattern))
+                candidates.extend(Path(p) for p in _safe_glob(pattern))
         else:
             candidates.extend([Path(root / "AutoCAD 2024" / exe), Path(root / "Autodesk" / "AutoCAD 2024" / exe)])
             for pattern in (f"{drive}/AutoCAD*/{exe}", f"{drive}/Autodesk/AutoCAD*/{exe}"):
-                candidates.extend(Path(p) for p in glob.glob(pattern))
+                candidates.extend(Path(p) for p in _safe_glob(pattern))
     return candidates
 
 
@@ -295,7 +307,12 @@ def discover_installations(product: str, *, exists: Callable[[Path], bool] | Non
     seen: set[str] = set()
     for candidate in candidates:
         path = Path(candidate["path"])
-        if not exists(path):
+        try:
+            found = exists(path)
+        except OSError:
+            # 无法访问的候选（如无权限的网络映射盘）视为不存在，不中断其余探测。
+            continue
+        if not found:
             continue
         key = os.path.normcase(os.path.normpath(str(path)))
         if key in seen:

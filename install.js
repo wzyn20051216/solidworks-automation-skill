@@ -42,7 +42,7 @@ const USAGE = `
 选项:
   --target <列表>        装到指定客户端，逗号分隔: claude,codex,cursor,openclaw,agents,all
                          省略时只装到「已存在 skills 目录」的客户端，不会创建目录
-  --install-deps         安装 Python 依赖（默认开启，兼容旧参数）
+  --install-deps         在虚拟环境安装 Python 依赖（默认开启）
   --no-install-deps      不自动安装 Python 依赖
   --no-register-mcp      跳过 MCP 配置注册（默认会注册，覆盖前自动备份 .bak-时间戳）
   --force-reinstall      目标目录已存在且非本仓库检出的，先改名备份再安装（不删除）
@@ -277,19 +277,36 @@ function installToDir(targetDir, options, stamp) {
 }
 
 function dependencyCommand(primaryDir) {
-  return `cd "${primaryDir}" && python -m pip install -r requirements.txt -r mcp-server/requirements.txt`;
+  const exe = process.platform === 'win32' ? '.venv\\Scripts\\python.exe' : '.venv/bin/python';
+  return `cd "${primaryDir}" && python -m venv .venv && ${exe} -m pip install -r requirements.txt -r mcp-server/requirements.txt`;
 }
 
 function installDependencies(primaryDir, detect = detectPython, bootstrap = bootstrapPython, run = spawnSync) {
-  const python = detect() || bootstrap();
+  let python = detect() || bootstrap();
   if (!python) {
     console.log('  ⚠️  未找到 python，请手动执行:');
     console.log(`     ${dependencyCommand(primaryDir)}`);
     return { ok: false, python: null };
   }
-  const args = ['-m', 'pip', 'install', '--no-input', '--disable-pip-version-check', '-r', 'requirements.txt', '-r', 'mcp-server/requirements.txt'];
-  const virtualEnv = run(python, ['-c', 'import sys; print(int(sys.prefix != sys.base_prefix))'], { encoding: 'utf8', stdio: 'pipe', timeout: 5000 });
-  if (virtualEnv.status === 0 && virtualEnv.stdout.trim() === '0') args.push('--user');
+  const isVenv = exe => {
+    const probe = run(exe, ['-c', 'import sys; print(int(sys.prefix != sys.base_prefix and sys.version_info >= (3, 10)))'],
+      { encoding: 'utf8', stdio: 'pipe', timeout: 5000 });
+    return probe.status === 0 && probe.stdout?.trim() === '1';
+  };
+  if (!isVenv(python)) {
+    const dir = path.join(primaryDir, '.venv');
+    if (!fs.existsSync(dir)) {
+      const created = run(python, ['-m', 'venv', dir], { stdio: 'inherit', timeout: 120000, windowsHide: true });
+      if (created.status !== 0) return { ok: false, python: null };
+    }
+    python = path.join(dir, ...(process.platform === 'win32' ? ['Scripts', 'python.exe'] : ['bin', 'python']));
+    if (!isVenv(python)) {
+      console.error(`无法验证虚拟环境 ${dir}，已停止安装。请检查 Python 版本及已有目录。`);
+      return { ok: false, python: null };
+    }
+  }
+  console.log(`  Python: ${python}`);
+  const args = ['-m', 'pip', 'install', '--require-virtualenv', '--no-input', '--disable-pip-version-check', '-r', 'requirements.txt', '-r', 'mcp-server/requirements.txt'];
   const primaryIndex = (process.env.SW_PIP_INDEX_URL || '').trim();
   const primaryArgs = primaryIndex ? [...args, '--index-url', primaryIndex] : args;
   const fallbackIndex = (process.env.SW_PIP_FALLBACK_INDEX_URL ?? 'https://pypi.org/simple').trim();
@@ -392,16 +409,18 @@ function main(argv) {
   if (installedDirs.length > 0 && !options.dryRun) {
     const primaryDir = installedDirs[0].targetDir;
     let python = null;
+    let dependenciesReady = !options.installDeps;
     if (options.installDeps) {
       console.log('\n📦 安装 Python 依赖...');
       const result = installDependencies(primaryDir);
       python = result.python;
+      dependenciesReady = result.ok;
       if (!result.ok) failures.push({ client: 'Python 依赖', message: '依赖安装未成功' });
     } else {
       console.log('\n📦 已关闭 Python 依赖自动安装，可手动执行:');
       console.log(`   ${dependencyCommand(primaryDir)}`);
     }
-    if (options.registerMcp) {
+    if (options.registerMcp && dependenciesReady) {
       console.log('\n🔌 MCP 注册');
       if (!registerMcp(installedDirs, options, python)) failures.push({ client: 'MCP 注册', message: '自动注册未完成' });
     }

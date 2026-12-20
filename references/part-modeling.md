@@ -30,7 +30,7 @@ model.Extension.SelectByID2("前视基准面", "PLANE", 0, 0, 0, False, 0, None,
 | `CreatePolygon(cx,cy,cz, sx,sy,sz, sides, inscr)` | 中心+顶点+边数 | 正多边形 |
 | `CreateEllipse(cx,cy,cz, mx,my,mz, r)` | 中心+长轴端点+短轴半径 | 椭圆 |
 | `CreateSpline2(pointArray, closed)` | 点数组+是否闭合 | 样条曲线 |
-| `CreateSketchSlot(type, w, w, ...)` | 类型+宽度+端点 | 槽口 |
+| `CreateSketchSlot(0, 0, width, ...)` | 直槽、圆心距模式、总宽（米）、两个端弧圆心 | 槽口 |
 
 ### 草图约束
 
@@ -209,7 +209,11 @@ if feature is None:
     raise RuntimeError("圆柱表面长圆槽创建失败")
 ```
 
-注意：`CreateSketchSlot` 参数中 `radius` 是槽宽相关参数，实际表现需用局部测试验证。对制造精确槽宽要求高时，导出后用测量或工程图复核。
+`sketch_slot` 接收端弧半径 R。总宽为 2R，总长为两圆心距加 2R。例如 CNC 模板的圆心距 46 mm、R8 应得到 62 × 16 mm 的槽。底层 `CreateSketchSlot` 的第二个参数为长度类型，第三个参数才是总宽。
+
+在空白 SW2026 会话运行 `python tests/manual_slot_geometry.py`，分别核对 56 × 16、62 × 16、24 × 30 mm 轮廓拉伸 5 mm 后的实体包络和体积。
+
+**旧模型复核（#111）**：v2.2.0 及更早版本可能将 R 当作总宽，导致上述槽只有 54 × 8 mm。升级不会修改已保存的零件。请复测旧槽和减重口袋，移除为补偿旧行为而手动加倍的半径，再重新生成并核对零件与导出文件。
 
 ### 圆角/倒角
 
