@@ -11,6 +11,7 @@ import argparse
 import math
 import re
 import sys
+from collections import deque
 from pathlib import Path
 
 try:
@@ -763,39 +764,96 @@ def group_coaxial_hole_segments(segments, position_tolerance_mm=0.05, axis_toler
     return normalized
 
 
+def _match_hole_candidates(candidates):
+    """逐孔搜索增广路径，允许先前的孔改配，保证合格匹配数量最大。"""
+    assigned = {}
+    owner = {}
+    for start in range(len(candidates)):
+        pending = deque([start])
+        previous = {}
+        # 以期望孔为节点，沿已占用的实测孔找到可改配的期望孔。
+        while pending:
+            expected = pending.popleft()
+            for actual in candidates[expected]:
+                if actual in previous:
+                    continue
+                previous[actual] = expected
+                if actual in owner:
+                    pending.append(owner[actual])
+                    continue
+                while actual is not None:
+                    expected = previous[actual]
+                    owner[actual] = expected
+                    displaced = assigned.get(expected)
+                    assigned[expected] = actual
+                    actual = displaced
+                pending.clear()
+                break
+    return assigned
+
+
+def _hole_errors(expected, candidate):
+    """忽略轴线、孔径或偏差无效的实测孔。"""
+    position = expected.get("position_mm") or []
+    origin = candidate.get("position_mm") or []
+    axis = candidate.get("axis") or []
+    if min(len(position), len(origin), len(axis)) < 3:
+        return None
+    expected_diameter = float(expected.get("diameter_mm") or 0)
+    diameter = float(candidate.get("diameter_mm") or 0)
+    if diameter <= 0 or expected_diameter <= 0:
+        return None
+    diameter_error = abs(diameter - expected_diameter)
+    position_error = _axis_distance_mm(position, origin, axis)
+    if not math.isfinite(diameter_error + position_error):
+        return None
+    return diameter_error, position_error
+
+
 def validate_hole_positions(measurements, expected_holes, position_tolerance_mm=0.1, diameter_tolerance_mm=0.05):
     """
     @brief 用孔轴线验证期望孔径和孔位，返回逐孔机器验收结果。
 
+    matched_actual_index 是 holes 数组的零基索引。未匹配时为 None，偏差仅供诊断。
     该函数只证明孔径与轴线位置。盲孔深度、通孔状态和沉头类型必须继续使用
     特征参数回读或创建函数返回的 feature_evidence 交叉验证。
     """
     actual = measurements.get("holes") or []
-    checks = []
-    used = set()
+    expected_holes = list(expected_holes)
+    candidates = []
+    nearest = {}
     for index, expected in enumerate(expected_holes):
-        expected_position = expected.get("position_mm") or []
-        expected_diameter = float(expected.get("diameter_mm", 0.0))
-        best = None
+        eligible = []
         for actual_index, candidate in enumerate(actual):
-            if actual_index in used or len(expected_position) < 3:
+            errors = _hole_errors(expected, candidate)
+            if errors is None:
                 continue
-            diameter_error = abs(float(candidate.get("diameter_mm", 0.0)) - expected_diameter)
-            position_error = _axis_distance_mm(expected_position, candidate.get("position_mm") or [], candidate.get("axis") or [])
-            score = diameter_error + position_error
-            if best is None or score < best[0]:
-                best = (score, actual_index, candidate, diameter_error, position_error)
-        passed = bool(best and best[3] <= diameter_tolerance_mm and best[4] <= position_tolerance_mm)
-        if passed:
-            used.add(best[1])
+            score = sum(errors)
+            if index not in nearest or score < nearest[index][0]:
+                nearest[index] = (score, actual_index)
+            if errors[0] <= diameter_tolerance_mm and errors[1] <= position_tolerance_mm:
+                eligible.append((score, actual_index))
+        candidates.append([idx for _, idx in sorted(eligible)])
+
+    assigned = _match_hole_candidates(candidates)
+    checks = []
+    for index, expected in enumerate(expected_holes):
+        passed = index in assigned
+        # 未匹配时保留最近孔的偏差用于诊断，不能把它计为成功匹配。
+        actual_index = assigned.get(index)
+        if not passed and index in nearest:
+            actual_index = nearest[index][1]
+        candidate = actual[actual_index] if actual_index is not None else None
+        errors = _hole_errors(expected, candidate) if candidate is not None else None
         checks.append({
             "id": expected.get("id") or f"hole-{index + 1}",
             "passed": passed,
-            "expected_diameter_mm": expected_diameter,
-            "expected_position_mm": list(expected_position),
-            "actual_diameter_mm": best[2].get("diameter_mm") if best else None,
-            "diameter_error_mm": round(best[3], 6) if best else None,
-            "position_error_mm": round(best[4], 6) if best else None,
+            "expected_diameter_mm": float(expected.get("diameter_mm") or 0),
+            "expected_position_mm": list(expected.get("position_mm") or []),
+            "matched_actual_index": assigned.get(index),
+            "actual_diameter_mm": candidate.get("diameter_mm") if candidate is not None else None,
+            "diameter_error_mm": round(errors[0], 6) if errors else None,
+            "position_error_mm": round(errors[1], 6) if errors else None,
             "evidence_scope": "B-Rep diameter and axis position only",
         })
     return {
@@ -803,8 +861,29 @@ def validate_hole_positions(measurements, expected_holes, position_tolerance_mm=
         "position_tolerance_mm": float(position_tolerance_mm),
         "diameter_tolerance_mm": float(diameter_tolerance_mm),
         "checks": checks,
-        "unmatched_actual_count": max(0, len(actual) - len(used)),
+        "unmatched_actual_count": len(actual) - len(assigned),
     }
+
+
+def _cylinder_span_mm(face, surface, axis, area_mm2, diameter_mm, loops, edges):
+    """读圆柱面的轴向跨度。局部圆弧的面积除以整圆周长会低估跨度。"""
+    if loops == 2 and edges == 2 and diameter_mm > 0 and area_mm2 > 0:
+        return round(area_mm2 / (math.pi * diameter_mm), 6), "full_cylinder_area"
+    try:
+        # 圆柱的一个参数沿轴向变化，另一参数绕轴转动。投影消去周向分量。
+        u0, u1, v0, v1 = get_com_member(face, "GetUVBounds")
+        direction = _unit_vector(axis)
+        if direction is None or not (u0 < u1 and v0 < v1):
+            return None, "unavailable"
+        start = get_com_member(surface, "Evaluate", u0, v0, 0, 0)
+        end = get_com_member(surface, "Evaluate", u1, v1, 0, 0)
+        span = abs(sum((end[i] - start[i]) * direction[i] for i in range(3))) * 1000
+        if math.isfinite(span) and span > 0:
+            return round(span, 6), "face_uv_projection"
+    except Exception:
+        # 部分 COM 绑定不暴露曲面求值。保留孔径与轴线，长度明确标为未知。
+        pass
+    return None, "unavailable"
 
 
 def collect_geometry_measurements(model):
@@ -813,6 +892,7 @@ def collect_geometry_measurements(model):
     @param model SolidWorks IModelDoc2/IPartDoc 对象。
     @return 包含 envelope_mm、holes 和 cylindrical_faces 的字典。
 
+    axial_length_mm 表示单张圆柱面的轴向跨度，无法测量时为空，不代表特征深度。
     `FaceInSurfaceSense=True` 的圆柱面按内部孔壁记录；False 的外圆柱面仍保留在
     `cylindrical_faces`，但不会被 Reviewer Gate 当作孔径证据。
     """
@@ -859,16 +939,21 @@ def collect_geometry_measurements(model):
                     internal = bool(get_com_member(face, "FaceInSurfaceSense"))
                     area_mm2 = float(get_com_member(face, "GetArea") or 0.0) * 1_000_000.0
                     diameter_mm = float(params[6]) * 2000.0
-                    circumference_mm = 3.141592653589793 * diameter_mm
+                    loops = int(get_com_member(face, "GetLoopCount") or 0)
+                    edges = int(get_com_member(face, "GetEdgeCount") or 0)
+                    span, source = _cylinder_span_mm(
+                        face, surface, params[3:6], area_mm2, diameter_mm, loops, edges
+                    )
                     cylinder = {
                         "diameter_mm": round(diameter_mm, 6),
                         "origin_mm": [round(float(value) * 1000.0, 6) for value in params[:3]],
                         "axis": [round(float(value), 9) for value in params[3:6]],
                         "area_mm2": round(area_mm2, 6),
-                        "axial_length_mm": round(area_mm2 / circumference_mm, 6) if circumference_mm else None,
+                        "axial_length_mm": span,
+                        "axial_length_source": source,
                         "internal": internal,
-                        "loop_count": int(get_com_member(face, "GetLoopCount") or 0),
-                        "edge_count": int(get_com_member(face, "GetEdgeCount") or 0),
+                        "loop_count": loops,
+                        "edge_count": edges,
                         "body_index": body_index,
                         "face_index": face_index,
                     }
@@ -878,7 +963,8 @@ def collect_geometry_measurements(model):
                             "diameter_mm": cylinder["diameter_mm"],
                             "position_mm": cylinder["origin_mm"],
                             "axis": cylinder["axis"],
-                            "axial_length_mm": cylinder["axial_length_mm"],
+                            "axial_length_mm": span,
+                            "axial_length_source": source,
                             "through_state": "unknown",
                             "through_evidence": "B-Rep cylinder boundaries cannot distinguish blind from through",
                             "measurement_source": "B-Rep internal cylindrical face",
