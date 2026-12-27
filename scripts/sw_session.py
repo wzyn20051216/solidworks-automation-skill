@@ -225,13 +225,12 @@ class SolidWorksSession:
 
     def quit_owned_instance(self):
         """退出本会话启动的实例；附着到用户实例时不执行任何关闭操作。"""
+        pid = self.connection_info.get("process_id")
+        if not self.connection_info.get("started_by_cad_studio") or not pid:
+            return False
         if self._documents():
             return False
-        return close_owned_solidworks(
-            self.sw,
-            bool(self.connection_info.get("started_by_cad_studio")),
-            self.connection_info.get("process_id"),
-        )
+        return close_owned_solidworks(self.sw, True, pid)
 
 
 def session(version=None, wait_seconds=5, visible=True):

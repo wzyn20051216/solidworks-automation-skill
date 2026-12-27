@@ -807,7 +807,7 @@ def extrude_boss(model, sketch_name, depth, direction=True, merge=True, start_of
     return feature
 
 
-def extrude_cut(model, sketch_name, depth, direction=True, flip=False, both_directions=False):
+def extrude_cut(model, sketch_name, depth, direction=True, flip=False, both_directions=False, *, start_offset=0.0):
     """
     切除拉伸
 
@@ -818,6 +818,7 @@ def extrude_cut(model, sketch_name, depth, direction=True, flip=False, both_dire
         direction: True=反转默认方向；切除默认逆草图法向
         flip: True=切除轮廓外侧，False=切除轮廓内侧
         both_directions: 两个方向使用同样终止条件，默认保持单向行为
+        start_offset: 沿草图法向的起始偏移（米）
     """
     _ensure_sketch_selected(model, sketch_name)
     if depth == 0:
@@ -833,11 +834,83 @@ def extrude_cut(model, sketch_name, depth, direction=True, flip=False, both_dire
         False, False, False, False, 0.0, 0.0,
         False, False, False, False, False,
         True, True, False, False,  # assembly-scope flags -> False for part docs
-        False, 0, 0, False, False
+        False, 3 if start_offset else 0, abs(start_offset), start_offset < 0, False
     )
     if feature is not None:
         preview_checkpoint(model)
     return feature
+
+
+def _z_span(z_start_mm, z_end_mm):
+    if not all(math.isfinite(v) for v in (z_start_mm, z_end_mm)) or z_start_mm == z_end_mm:
+        raise ValueError("起止 Z 必须为不同的有限值，不能用零深度代替盲切")
+    depth = abs(z_end_mm - z_start_mm) / 1000
+    if not math.isfinite(depth) or depth <= 0:
+        raise ValueError("拉伸深度无效")
+    return z_start_mm / 1000, depth
+
+
+def extrude_z(model, sketch_ref, *, z_start_mm, z_end_mm, cut=False):
+    """仅用于原始前视基准面（法向 +Z）的草图。按模型 Z 坐标单向拉伸或盲切。"""
+    start, depth = _z_span(z_start_mm, z_end_mm)
+    if cut:
+        feature = extrude_cut(model, sketch_ref, depth, direction=z_end_mm > z_start_mm,
+                              start_offset=start)
+    else:
+        feature = extrude_boss(model, sketch_ref, depth, direction=z_end_mm < z_start_mm,
+                               merge=True, start_offset=start)
+    if feature is None:
+        raise RuntimeError(f"拉伸失败: cut={cut}, Z={z_start_mm} → {z_end_mm} mm")
+    return feature
+
+
+def _define_profile(model):
+    """避免自动生成的凸台与环带留下欠定义草图。"""
+    try:
+        from .sw_sketch_quality import fully_define_sketch
+    except ImportError:
+        from sw_sketch_quality import fully_define_sketch
+    fully_define_sketch(model)
+
+
+def extrude_circle_bosses(model, circles, *, z_start_mm, z_end_mm):
+    """同高实心圆凸台按净距拆分，输入 xy、diameter 均为毫米。"""
+    try:
+        from .sw_endcap import circle_batches
+    except ImportError:
+        from sw_endcap import circle_batches
+    _z_span(z_start_mm, z_end_mm)
+    circles = list(circles)
+    groups = circle_batches(circles)
+    features = []
+    for group in groups:
+        with sketch(model, "Front Plane") as ref:
+            for index in group:
+                circle = circles[index]
+                x, y = circle["xy"]
+                if sketch_circle(model, x / 1000, y / 1000, circle["diameter"] / 2000) is None:
+                    raise RuntimeError(f"未能创建第 {index + 1} 个凸台轮廓")
+            _define_profile(model)
+        features.append(extrude_z(model, ref, z_start_mm=z_start_mm, z_end_mm=z_end_mm))
+    return features
+
+
+def trim_outer_cylinder(doc, id_mm, od_mm, z_top_mm, depth_mm):
+    """按 -Z 切除指定高度内的同心环带。id 为保留直径，od 为刀具外界。"""
+    if not all(math.isfinite(v) for v in (id_mm, od_mm, z_top_mm, depth_mm)):
+        raise ValueError("修齐参数必须有限")
+    if not 0 < id_mm < od_mm or depth_mm <= 0:
+        raise ValueError("修齐需要 0 < id_mm < od_mm 且 depth_mm > 0")
+    _z_span(z_top_mm, z_top_mm - depth_mm)
+    bodies = get_com_member(doc, "GetBodies2", 0, False) or []
+    if len(bodies) != 1:
+        raise ValueError("止口修齐仅支持单实体零件")
+    with sketch(doc, "Front Plane") as ref:
+        for diameter in (id_mm, od_mm):
+            if sketch_circle(doc, 0, 0, diameter / 2000) is None:
+                raise RuntimeError("未能创建完整的同心环带")
+        _define_profile(doc)
+    return extrude_z(doc, ref, z_start_mm=z_top_mm, z_end_mm=z_top_mm - depth_mm, cut=True)
 
 
 def extrude_cut_midplane(model, sketch_name, total_depth, direction=True, flip=False):
