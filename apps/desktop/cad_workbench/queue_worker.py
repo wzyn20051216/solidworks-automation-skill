@@ -1101,7 +1101,7 @@ def run_agent_job(
         risks = [*risks, *identity_preview["risks"]]
     snapshot_toggle = ui_config.get("changeSnapshot") if isinstance(ui_config, dict) else None
     change_snapshot = enrich_artifacts_with_snapshot(
-        artifacts, disabled=snapshot_toggle if isinstance(snapshot_toggle, bool) else None,
+        artifacts, disabled=(not snapshot_toggle) if isinstance(snapshot_toggle, bool) else None,
     )
     if change_snapshot.get("artifacts"):
         artifacts.extend(change_snapshot["artifacts"])
