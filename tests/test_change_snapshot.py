@@ -1,11 +1,14 @@
 """任务级变更快照后处理测试（无 COM）。"""
 import json
+import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from apps.desktop.cad_workbench import change_snapshot as change_snapshot_mod  # noqa: E402
+from apps.desktop.cad_workbench import queue_worker  # noqa: E402
 from apps.desktop.cad_workbench.change_snapshot import (  # noqa: E402
     enrich_artifacts_with_snapshot,
     pick_spec_for_part,
@@ -98,3 +101,65 @@ def test_enrich_failure_becomes_risk(tmp_path):
     assert result["status"] == "failed"
     assert result["artifacts"] == []
     assert result["risks"] and "变更快照生成失败" in result["risks"][0]
+
+
+def test_run_agent_job_change_snapshot_toggle_semantics(tmp_path, monkeypatch):
+    """@brief uiConfig.changeSnapshot 为 true 时启用快照，false 时关闭，未设置时沿用环境变量默认。"""
+    part = make_part(tmp_path)
+    spec = write_spec(tmp_path / "plate.spec.json", source_model=str(part))
+    out_file = tmp_path / "agent-out.json"
+    monkeypatch.setattr(queue_worker, "agent_output_path", lambda job, cwd: out_file)
+    monkeypatch.setattr(change_snapshot_mod, "_default_exporter", fake_exporter)
+
+    def fake_runner(command, cwd, timeout_seconds):
+        payload = {
+            "summary": "done",
+            "changedFiles": [str(part), str(spec)],
+            "verification": [],
+            "risks": [],
+            "nextSteps": [],
+        }
+        return subprocess.CompletedProcess(
+            command, 0, stdout=json.dumps({"structured_output": payload}), stderr="",
+        )
+
+    def run_with(toggle, *, env_val="1"):
+        monkeypatch.setenv("CAD_STUDIO_CHANGE_SNAPSHOT", env_val)
+        ui_cfg = {
+            "agentRuntime": {
+                "provider": "claude",
+                "providerName": "Claude Code",
+                "protocol": "claude-print-v1",
+            },
+            "identityPreview": False,
+        }
+        if toggle is not None:
+            ui_cfg["changeSnapshot"] = toggle
+        job = {
+            "id": f"snapshot-toggle-{toggle}-{env_val}",
+            "kind": "agent_task",
+            "executor": "agent",
+            "cwd": str(ROOT),
+            "projectPath": str(part),
+            "objective": "验证变更快照开关",
+            "uiConfig": ui_cfg,
+        }
+        return queue_worker.run_agent_job(job, runner=fake_runner, timeout_seconds=3)
+
+    # 显式开启应覆盖环境变量关闭并生成快照
+    res_enabled = run_with(True, env_val="0")
+    assert res_enabled["changeSnapshot"] is not None
+    assert res_enabled["changeSnapshot"].endswith("plate.snapshot.json")
+    assert any(item["kind"] == "change_snapshot" for item in res_enabled["artifacts"])
+
+    # 显式关闭应跳过快照，即使环境变量开启
+    res_disabled = run_with(False, env_val="1")
+    assert res_disabled["changeSnapshot"] is None
+    assert not any(item["kind"] == "change_snapshot" for item in res_disabled["artifacts"])
+
+    # 未设置或非布尔值时沿用环境变量默认
+    res_env_off = run_with(None, env_val="0")
+    assert res_env_off["changeSnapshot"] is None
+    res_non_bool = run_with("false", env_val="1")
+    assert res_non_bool["changeSnapshot"] is not None
+    assert res_non_bool["changeSnapshot"].endswith("plate.snapshot.json")
