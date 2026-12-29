@@ -581,6 +581,12 @@ def set_standard_view(model, view_name="isometric"):
     参数:
         view_name: "isometric"、"front"、"top"、"right"，也可传 SolidWorks 视图名。
     """
+    if view_name == "opposite_isometric":
+        model.ShowNamedView2("", STANDARD_VIEWS["isometric"])
+        view = get_com_member(model, "ActiveView")
+        view.RotateAboutCenter(0.0, math.pi)
+        zoom_to_fit(model)
+        return
     view_id = STANDARD_VIEWS.get(str(view_name).lower())
     if view_id is None:
         model.ShowNamedView2(str(view_name), -1)
@@ -1311,8 +1317,10 @@ def save_review_sheet(report, views, output_path):
     from PIL import Image, ImageDraw, ImageFont
 
     previews = report["previews"]
-    if len(previews) != 4 or len(views) != 4 or set(views) != {"isometric", "front", "top", "right"}:
-        raise ValueError("四视图拼图需要 isometric,front,top,right 各一张")
+    layouts = ({"isometric", "front", "top", "right"},
+               {"isometric", "opposite_isometric", "front", "back"})
+    if len(previews) != 4 or len(views) != 4 or set(views) not in layouts:
+        raise ValueError("需要标准四视图或端盖双面四视图")
     sheet = Image.new("RGB", (1600, 1080), "#eef2f7")
     draw = ImageDraw.Draw(sheet)
     try:
@@ -1327,7 +1335,9 @@ def save_review_sheet(report, views, output_path):
     for index, (view, preview) in enumerate(zip(views, previews)):
         x, y = 12 + index % 2 * 800, 56 + index // 2 * 512
         draw.rectangle((x, y, x + 775, y + 498), fill="white")
-        draw.text((x + 14, y + 10), f"SW {STANDARD_VIEWS[view]}   {view.upper()}", fill="#18334e", font=font)
+        label = ("OPPOSITE ISOMETRIC (SW 7 + 180 deg)" if view == "opposite_isometric"
+                 else f"SW {STANDARD_VIEWS[view]}   {view.upper()}")
+        draw.text((x + 14, y + 10), label, fill="#18334e", font=font)
         with Image.open(preview["path"], formats=["BMP"]) as source:
             source.thumbnail((770, 450), Image.Resampling.LANCZOS)
             sheet.paste(source, (x + (776 - source.width) // 2, y + 40 + (450 - source.height) // 2))
@@ -1368,7 +1378,9 @@ def _parse_args():
     parser.add_argument("--file", help="要打开并审查的 SolidWorks 文件；不传则审查当前活动文档。")
     parser.add_argument("--output-dir", required=True, help="预览图和 review_report.json 输出目录。")
     parser.add_argument("--basename", default="review", help="输出文件名前缀。")
-    parser.add_argument("--views", default="isometric,front,top,right", help="逗号分隔的视图列表。")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--views", default="isometric,front,top,right", help="逗号分隔的视图列表。")
+    group.add_argument("--endcap-views", action="store_true", help="两侧等轴测、前视和后视。")
     parser.add_argument("--expected", action="append", default=[], help="期望存在的输出文件，可重复传入。")
     parser.add_argument("--version", type=int, help="SolidWorks 年份，例如 2024。")
     parser.add_argument("--silent-open", action="store_true", help="静默打开 --file。")
@@ -1386,7 +1398,8 @@ def main():
     if model is None:
         raise RuntimeError("没有可审查的活动 SolidWorks 文档")
 
-    views = [item.strip() for item in args.views.split(",") if item.strip()]
+    views = (["isometric", "opposite_isometric", "front", "back"] if args.endcap_views
+             else [item.strip() for item in args.views.split(",") if item.strip()])
     report, report_path = run_review(
         model,
         output_dir=args.output_dir,

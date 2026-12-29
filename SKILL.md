@@ -49,7 +49,7 @@ python SKILL_DIR/scripts/cad_studio.py doctor
 - 需要链轮外观或几何演示时，读取 `references/sprocket.md` 并使用 `scripts/sw_sprocket.py` 在新建空零件中创建近似实体；此模型未验证链条啮合或制造要求，不能作为生产级标准链轮。
 - 需要开放端等螺距圆线弹簧实体时，读取 `references/spring.md` 并使用 `scripts/sw_spring.py`；输入高度是螺旋中心线轴向行程而非实体自由高度，材料、端部和工程性能必须复核。
 - 无头写入使用 `scripts/headless_cad_writer.py`；OCCT/OCP 隔离进程真实写入 STEP、IGES、BREP、STL、OBJ、GLB，二维后端写入 DXF、SVG、PDF、PNG，并生成几何与 SHA-256 证据。
-- DWG/DXF 转三维前，先按 [工业图纸预检与验收](references/industrial-modeling.md) 核对比例、剖视与抽芯方向。预检为 `review_required` 时先分解结构并请工程师确认。批量草图和四视图 PNG 也见该指南。
+- DWG/DXF 转三维前，先按 [工业图纸预检与验收](references/industrial-modeling.md) 核对比例、剖视与抽芯方向。预检为 `review_required` 时先分解结构并请工程师确认。压铸端盖另核对三点手性、筋和孔周清单、止口及盲孔余量，脚本和双面预览见该指南。
 - DXF 交付会额外生成 `preview_scene`；已有 DXF 可通过 `python scripts/cad_studio.py preview-dxf --input drawing.dxf --output drawing.scene.json` 或 MCP `cadstudio_build_dxf_preview_scene` 转成受限 PreviewScene。该命令只读白名单实体并拒绝覆盖旧文件。
 - OCCT 当前覆盖盒体、圆柱、布尔合并、圆柱孔切除、直纹/受限平滑 Loft、直线/单圆弧 Sweep、闭壳 Knit 和开放面 Thicken；复杂路径、自交偏置或缺少 OCP 运行时时保持 `blocked`。禁止通过改扩展名或空文件伪造支持。
 - `delivery-preview` 只允许显示当前任务真实产物；固定样例必须标记 `demo-showcase` 与 `isDemo: true`，不得进入交付判断。

@@ -319,7 +319,7 @@ def connect_solidworks(version=None, wait_seconds=5, visible=True, return_metada
                         if os.environ.get("SW_ATTACH_EXISTING_DISPATCH") == "1":
                             sw = _attach_existing_with_pid_check(before, version)
                         else:
-                            raise SolidWorksConnectionError("SW_INSTANCE_NOT_READY", "attach", "已有实例尚不可连接，已阻止重复启动")
+                            raise SolidWorksConnectionError("SW_INSTANCE_NOT_READY", "attach", "已有实例尚不可连接，已阻止重复启动。请检查启动弹窗，并确认脚本与 SOLIDWORKS 在同一桌面账户及权限级别下运行")
                 if sw is None:
                     sw = win32com_client.Dispatch(prog_id)
                     dispatched = True
@@ -793,6 +793,22 @@ def save_document(model, file_path=None):
     else:
         print(f"保存失败, 错误码: {errors.value}, 警告码: {warnings.value}")
     return bool(success)
+
+
+def save_part_safe(doc, path):
+    """保存新零件到全新路径。已有目标一律保留，避免锁定或旧文件造成假成功。"""
+    target = Path(_expand_path(path)).resolve()
+    if target.suffix.lower() != ".sldprt" or get_com_member(doc, "GetType") != 1:
+        raise ValueError("仅支持将零件保存为 .SLDPRT")
+    if target.exists():
+        raise FileExistsError(f"目标已存在，请改用新文件名: {target}")
+    # 沿用带显式 Dispatch 空值和 BYREF 错误码的 SaveAs，避免传入无类型 None。
+    if not save_document(doc, str(target)):
+        raise RuntimeError(f"保存失败，请检查同名文档或文件锁: {target}")
+    actual = get_com_member(doc, "GetPathName")
+    if not actual or Path(actual).resolve() != target or not target.is_file() or not target.stat().st_size:
+        raise RuntimeError(f"保存后路径或文件大小校验失败: {target}")
+    return str(target)
 
 
 def mm(value):
