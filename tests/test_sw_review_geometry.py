@@ -145,3 +145,60 @@ def test_bmp_preview_samples_geometry_away_from_file_header(tmp_path: Path) -> N
     report = inspect_bmp_preview(target)
     assert report["likely_blank"] is False
     assert report["dark_pixel_ratio"] > 0
+
+
+def test_slot_end_span_uses_projected_surface_limits():
+    """24 mm 直径、4 mm 深半圆槽的面积除以整圆周长只会得到 2 mm。"""
+    face = FakeFace(.012, True, .002, edge_count=4)
+    face.GetLoopCount = lambda: 1
+    face.GetUVBounds = lambda: (0.0, math.pi, .014, .018)
+    # 反向非单位轴，且两个角点不在同一条母线上。
+    face._surface.CylinderParams = (0, 0, 0, 0, -2, 0, .012)
+    face._surface.Evaluate = lambda u, v, du, dv: (.012 * math.cos(u), v, .012 * math.sin(u), 0, 0, 1)
+    body = FakeBody()
+    body.GetFaces = lambda: [face]
+    model = FakeModel()
+    model.GetBodies2 = lambda *_: [body]
+    result = collect_geometry_measurements(model)
+    assert not result["holes"]
+    assert result["slot_arc_candidates"][0]["axial_length_mm"] == 4.0
+    assert result["cylindrical_faces"][0]["axial_length_source"] == "face_uv_projection"
+
+
+def test_missing_surface_limits_never_imply_a_shorter_slot():
+    result = collect_geometry_measurements(FakeSlotModel())
+    assert result["holes"][0]["axial_length_mm"] == 10.0
+    arc, = result["slot_arc_candidates"]
+    assert arc["axial_length_mm"] is None
+    assert arc["axial_length_source"] == "unavailable"
+    assert not result["errors"]
+
+
+def _hole(x, diameter=8):
+    return {"diameter_mm": diameter, "position_mm": [x, 0, 0], "axis": [0, 0, 1]}
+
+
+def test_nearest_out_of_tolerance_hole_cannot_hide_a_valid_match():
+    result = validate_hole_positions({"holes": [_hole(0, 8.06), _hole(.09)]}, [_hole(0)])
+    assert result["status"] == "pass"
+    assert result["checks"][0]["matched_actual_index"] == 1
+    assert result["unmatched_actual_count"] == 1
+
+
+def test_ambiguous_holes_allow_reassignment_regardless_of_input_order():
+    expected = [_hole(0), _hole(.11)]
+    actual = [_hole(.02), _hole(-.09)]
+    for targets in (expected, expected[::-1]):
+        for holes in (actual, actual[::-1]):
+            result = validate_hole_positions({"holes": holes}, targets)
+            assert result["status"] == "pass"
+            assert result["unmatched_actual_count"] == 0
+            assert {item["matched_actual_index"] for item in result["checks"]} == {0, 1}
+
+
+def test_bad_axis_and_duplicate_targets_cannot_inflate_hole_count():
+    holes = [dict(_hole(0), axis=[1]), dict(_hole(0), axis=[0, 0, 0]), _hole(0)]
+    result = validate_hole_positions({"holes": holes}, [_hole(0), _hole(0)])
+    assert result["status"] == "fail"
+    assert [item["matched_actual_index"] for item in result["checks"]] == [2, None]
+    assert result["unmatched_actual_count"] == 2
